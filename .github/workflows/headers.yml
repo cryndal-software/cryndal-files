@@ -1,0 +1,45 @@
+# Copyright (c) 2026 Cryndal Software
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Licence headers
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  headers:
+    name: Add missing MPL headers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Add headers
+        run: node tools/add-headers.mjs
+
+      - name: Commit and push
+        run: |
+          if git diff --quiet; then
+            echo "Every file already has the header"
+            exit 0
+          fi
+          git config user.name "Mamun015"
+          git config user.email "334323076+Mamun015@users.noreply.github.com"
+          git add -A
+          git commit -m "Add the MPL-2.0 header to new files"
+          git push
