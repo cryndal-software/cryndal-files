@@ -9,11 +9,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistudio.cryndalfiles.kxpqzm"
+        applicationId = "com.cryndal.files"
         minSdk = 24
         targetSdk = 36
-        versionCode = 180
-        versionName = "1.1-beta"
+        versionCode = 181
+        versionName = "1.1"
     }
 
     signingConfigs {
