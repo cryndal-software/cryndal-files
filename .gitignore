@@ -5,6 +5,10 @@ outbox/
 *.idsig
 *.apk.idsig
 
+# Gradle cache and local settings
+.gradle/
+local.properties
+
 # Local Android SDK copies and tools
 sdk/
 
@@ -13,3 +17,7 @@ sdk/
 *.keystore
 *.properties
 lineage.bin
+
+# ...but the build needs these two
+!gradle.properties
+!gradle/wrapper/gradle-wrapper.properties
