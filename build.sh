@@ -14,7 +14,7 @@ AJ="$SDK/android.jar"
 R8="$SDK/r8.jar"
 OUT="$PWD/build"
 
-VERSION_NAME="1.1"
+VERSION_NAME="1.1-beta"
 BASE_CODE=110
 
 # Test counter (only used for the file name and versionCode offset)

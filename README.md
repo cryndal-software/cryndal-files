@@ -10,7 +10,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-00897B" alt="License: MPL-2.0"></a>
   <img src="https://img.shields.io/badge/Android-5.0%2B-3DDC84" alt="Android 5.0+">
   <img src="https://img.shields.io/badge/APK-under%201%20MB-5C6BC0" alt="APK under 1 MB">
+  <img src="https://img.shields.io/badge/status-beta-F57C00" alt="Beta">
 </p>
+
+> **Beta.** 1.1 is the first public build. Browsing, copying, archives,
+> previews and the interface are in daily use; file transfer and the update
+> check are still being tested on different phones and can fail. Details on
+> the [release page](https://github.com/cryndal-software/cryndal-files/releases).
 
 Cryndal Files does the everyday things: browse storage, move files around,
 unzip an archive, find something you saved last week. It also copies files
@@ -75,7 +81,7 @@ the releases feed instead of the rate-limited `api.github.com`.
 ## Install
 
 1. Download the latest APK from
-   [Releases](https://github.com/cryndal-software/cryndal-files/releases/latest).
+   [Releases](https://github.com/cryndal-software/cryndal-files/releases).
 2. Open it on the phone and allow installing from this source when Android
    asks.
 3. Open Cryndal Files and grant "All files access" so it can manage storage.

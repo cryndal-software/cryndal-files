@@ -173,7 +173,7 @@ final class UpdateChecker {
         }
     }
 
-    /** "1.2.0" style comparison. */
+    /** "1.2.0" style comparison. A stable build wins over the same number with a suffix. */
     static boolean newer(String a, String b) {
         int[] x = parts(a);
         int[] y = parts(b);
@@ -182,7 +182,11 @@ final class UpdateChecker {
             int q = i < y.length ? y[i] : 0;
             if (p != q) return p > q;
         }
-        return false;
+        return !prerelease(a) && prerelease(b);
+    }
+
+    private static boolean prerelease(String v) {
+        return v != null && v.trim().toLowerCase(Locale.US).contains("-");
     }
 
     private static int[] parts(String v) {

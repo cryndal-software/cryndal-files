@@ -1620,6 +1620,7 @@ public class MainActivity extends Activity {
         m.add(0, 113, 9, "Storage access");
         m.add(0, 114, 10, "Debug log");
         m.add(0, 115, 11, "Send this folder (Wi-Fi)");
+        m.add(0, 116, 12, "Check for updates");
 
         int theme = prefs.getInt("theme", 0);
         android.view.SubMenu th = m.addSubMenu(0, 0, 11, "Theme");
@@ -1673,6 +1674,7 @@ public class MainActivity extends Activity {
                 if (homeMode || currentDir == null) toast("Open a folder first");
                 else openOfflineShare(currentDir);
                 break;
+            case 116: checkUpdates(true); break;
             case 120: setThemeMode(0); break;
             case 121: setThemeMode(1); break;
             case 122: setThemeMode(2); break;
@@ -1785,9 +1787,31 @@ public class MainActivity extends Activity {
 
     /** Called on every launch; the network part runs on its own thread. */
     private void checkUpdates() {
+        checkUpdates(false);
+    }
+
+    /** Manual check from the menu: shows progress and says when there is nothing new. */
+    private void checkUpdates(final boolean manual) {
+        final ProgressDialog pd = manual ? new ProgressDialog(this) : null;
+        if (pd != null) {
+            pd.setMessage("Checking for updates…");
+            pd.setIndeterminate(true);
+            pd.setCancelable(true);
+            pd.show();
+        }
         UpdateChecker.check(this, new UpdateChecker.Result() {
             @Override public void done(String version, String apkUrl) {
-                if (version == null || isFinishing() || isDestroyed()) return;
+                if (pd != null) {
+                    try { pd.dismiss(); } catch (Exception ignored) { }
+                }
+                if (isFinishing() || isDestroyed()) return;
+                if (version == null) {
+                    if (manual) {
+                        toast("You have the latest version ("
+                                + UpdateChecker.currentVersion(MainActivity.this) + ")");
+                    }
+                    return;
+                }
                 showUpdate(version, apkUrl);
             }
         });
@@ -1804,9 +1828,9 @@ public class MainActivity extends Activity {
                         if (apkUrl == null) {
                             try {
                                 startActivity(new Intent(Intent.ACTION_VIEW,
-                                        Uri.parse(UpdateChecker.REPO + "/releases/latest")));
+                                        Uri.parse(UpdateChecker.REPO + "/releases")));
                             } catch (Exception e) {
-                                toast("Open " + UpdateChecker.REPO + "/releases/latest");
+                                toast("Open " + UpdateChecker.REPO + "/releases");
                             }
                         } else {
                             downloadUpdate(version, apkUrl);
