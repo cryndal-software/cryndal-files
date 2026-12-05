@@ -19,8 +19,10 @@ const TEXT = [
   "file, You can obtain one at https://mozilla.org/MPL/2.0/.",
 ].join("\n");
 
-const block = (indent) => "/*\n" + TEXT.split("\n").map(l => indent + " * " + l).join("\n").replace(/ \* $/, " *") + "\n" + indent + "*/\n";
-const hash = (indent) => TEXT.split("\n").map(l => indent + "# " + l).join("\n").replace(/# $/, "#") + "\n";
+const line = (indent, prefix, text) => (indent + prefix + text).replace(/[ \t]+$/, "");
+const block = (indent) => "/*\n" + TEXT.split("\n").map(l => line(indent, " * ", l)).join("\n") + "\n" + indent + "*/\n";
+const hash = (indent) => TEXT.split("\n").map(l => line(indent, "# ", l)).join("\n") + "\n";
+const slash = (indent) => TEXT.split("\n").map(l => line(indent, "// ", l)).join("\n") + "\n";
 const xml = (indent) => "<!--\n" + TEXT.split("\n").map(l => indent + "  " + l).join("\n") + "\n" + indent + "-->\n";
 
 const SKIP = new Set(["LICENSE", "README.md", "metadata.json", "gradlew.bat"]);
@@ -59,7 +61,7 @@ for (const file of walk(ROOT)) {
     const nl = src.indexOf("\n");
     header = src.slice(0, nl + 1) + hash("");
     src = src.slice(nl + 1);
-  } else if (ext === ".kts") header = hash("");
+  } else if (ext === ".kts") header = slash("");
   else header = hash("");
 
   fs.writeFileSync(file, header + src);
