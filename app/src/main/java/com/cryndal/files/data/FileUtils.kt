@@ -1,0 +1,243 @@
+package com.cryndal.files.data
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.os.Environment
+import android.webkit.MimeTypeMap
+import androidx.annotation.DrawableRes
+import androidx.exifinterface.media.ExifInterface
+import com.cryndal.files.R
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+object FileUtils {
+
+    private val dateFormatter = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US)
+
+    private val imageExts = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
+    private val videoExts = setOf("mp4", "mkv", "3gp", "webm", "avi", "mov", "flv", "m4v")
+    private val audioExts = setOf("mp3", "wav", "aac", "ogg", "m4a", "flac", "opus", "amr")
+    private val archiveExts = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz")
+    private val apkExts = setOf("apk", "xapk", "apks", "aab")
+    private val textExts = setOf("txt", "md", "log", "csv", "rtf", "epub", "ini", "properties")
+    private val codeExts = setOf(
+        "java", "js", "ts", "py", "c", "cpp", "h", "kt", "sh", "php", "rb", "go",
+        "rs", "sql", "yml", "yaml", "gradle", "vue", "svelte", "css", "json", "xml",
+        "html", "htm"
+    )
+    private val docExts = setOf("txt", "doc", "docx", "md", "csv", "log", "rtf", "xls", "xlsx", "ppt", "pptx", "epub")
+
+    fun formatSize(bytes: Long): String {
+        val b = if (bytes < 0) 0L else bytes
+        if (b < 1024) return "$b B"
+        val k = b / 1024.0
+        if (k < 1024) return String.format(Locale.US, "%.1f KB", k)
+        val m = k / 1024.0
+        if (m < 1024) return String.format(Locale.US, "%.1f MB", m)
+        val g = m / 1024.0
+        return String.format(Locale.US, "%.2f GB", g)
+    }
+
+    fun formatDate(ms: Long): String = synchronized(dateFormatter) {
+        dateFormatter.format(Date(ms))
+    }
+
+    fun ext(file: File): String = ext(file.name)
+
+    fun ext(name: String): String {
+        val i = name.lastIndexOf('.')
+        if (i < 0 || i == name.length - 1) return ""
+        return name.substring(i + 1).lowercase(Locale.US)
+    }
+
+    fun isImage(file: File): Boolean = !file.isDirectory && ext(file) in imageExts
+
+    fun isAudio(file: File): Boolean = !file.isDirectory && ext(file) in audioExts
+
+    fun isTextFile(file: File): Boolean = !file.isDirectory && ext(file) in textExts
+
+    fun isCodeFile(file: File): Boolean = !file.isDirectory && ext(file) in codeExts
+
+    fun isTextExt(ext: String): Boolean = ext in textExts
+
+    fun isCodeExt(ext: String): Boolean = ext in codeExts
+
+    fun isZip(file: File): Boolean = !file.isDirectory && ext(file) == "zip"
+
+    fun mime(file: File): String {
+        if (file.isDirectory) return "resource/folder"
+        val e = ext(file)
+        if (e == "apk") return "application/vnd.android.package-archive"
+        if (e == "zip") return "application/zip"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(e) ?: "*/*"
+    }
+
+    @DrawableRes
+    fun iconFor(file: File): Int {
+        if (file.isDirectory) return R.drawable.ic_folder
+        return iconForName(file.name)
+    }
+
+    @DrawableRes
+    fun iconForName(name: String): Int {
+        val e = ext(name)
+        return when {
+            e in imageExts -> R.drawable.ic_image
+            e in videoExts -> R.drawable.ic_video
+            e in audioExts -> R.drawable.ic_audio
+            e == "pdf" -> R.drawable.ic_pdf
+            e in archiveExts -> R.drawable.ic_zip
+            e in apkExts -> R.drawable.ic_apk
+            e in codeExts -> R.drawable.ic_code
+            e in docExts -> R.drawable.ic_doc
+            else -> R.drawable.ic_file
+        }
+    }
+
+    fun prettyPath(file: File, home: File): String {
+        val p = file.absolutePath
+        val h = home.absolutePath
+        if (h != "/" && p.startsWith("$h/")) return "~/${p.substring(h.length + 1)}"
+        return p
+    }
+
+    fun defaultHomeDir(): File {
+        return Environment.getExternalStorageDirectory() ?: File("/storage/emulated/0")
+    }
+
+    fun findExternalDisk(): File? {
+        val legacy = File("/storage/4E03-0CF2")
+        if (legacy.exists() && legacy.isDirectory) return legacy
+        val storage = File("/storage")
+        val children = storage.listFiles() ?: return null
+        return children.firstOrNull {
+            it.isDirectory &&
+                it.name != "emulated" &&
+                it.name != "self" &&
+                it.canRead()
+        }
+    }
+
+    fun publicDir(type: String): File {
+        val base = defaultHomeDir()
+        val d = File(base, type)
+        if (d.exists()) return d
+        if (type == Environment.DIRECTORY_DOWNLOADS) {
+            val alt = File(base, "Downloads")
+            if (alt.exists()) return alt
+        }
+        if (type == Environment.DIRECTORY_DOCUMENTS) {
+            val alt = File(base, "Doc")
+            if (alt.exists()) return alt
+        }
+        return try {
+            @Suppress("DEPRECATION")
+            Environment.getExternalStoragePublicDirectory(type) ?: d
+        } catch (_: Throwable) {
+            d
+        }
+    }
+
+    fun decodeBitmap(path: String, maxPx: Int): Bitmap? {
+        return try {
+            val probe = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, probe)
+            if (probe.outWidth <= 0 || probe.outHeight <= 0) return null
+            var scale = 1
+            while (probe.outWidth / scale > maxPx || probe.outHeight / scale > maxPx) {
+                scale *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = scale }
+            BitmapFactory.decodeFile(path, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun decodeRotated(path: String, maxPx: Int): Bitmap? {
+        val b = decodeBitmap(path, maxPx) ?: return null
+        return try {
+            val ex = ExifInterface(path)
+            val o = ex.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            val m = Matrix()
+            when (o) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    m.postScale(-1f, 1f)
+                    m.postRotate(90f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    m.postScale(-1f, 1f)
+                    m.postRotate(270f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+                else -> return b
+            }
+            val r = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+            if (r != b) b.recycle()
+            r
+        } catch (_: Throwable) {
+            b
+        }
+    }
+
+    fun deleteRec(file: File): Boolean {
+        if (file.isDirectory) {
+            file.listFiles()?.forEach { deleteRec(it) }
+        }
+        return file.delete()
+    }
+
+    @Throws(IOException::class)
+    fun copyRec(src: File, dst: File) {
+        if (src.isDirectory) {
+            if (!dst.exists() && !dst.mkdirs()) {
+                throw IOException("mkdir ${dst.name}")
+            }
+            src.listFiles()?.forEach { child ->
+                copyRec(child, File(dst, child.name))
+            }
+        } else {
+            val parent = dst.parentFile
+            if (parent != null && !parent.exists()) parent.mkdirs()
+            FileInputStream(src).use { input ->
+                FileOutputStream(dst).use { out ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            }
+            try {
+                dst.setLastModified(src.lastModified())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun uniqueFile(file: File): File {
+        if (!file.exists()) return file
+        val name = file.name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        val parent = file.parentFile
+        for (i in 1 until 100_000) {
+            val candidate = File(parent, "$base ($i)$ext")
+            if (!candidate.exists()) return candidate
+        }
+        return file
+    }
+}
