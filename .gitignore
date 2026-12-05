@@ -1,0 +1,15 @@
+# Build output
+build/
+outbox/
+*.apk
+*.idsig
+*.apk.idsig
+
+# Local Android SDK copies and tools
+sdk/
+
+# Signing material — never commit
+*.jks
+*.keystore
+*.properties
+lineage.bin

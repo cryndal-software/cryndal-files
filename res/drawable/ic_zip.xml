@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (c) 2026 Cryndal Software
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#8D6E63" android:pathData="M6,2 h12 v20 h-12 z"/>
+    <path android:fillColor="#D7CCC8" android:pathData="M10.5,3 h3 v2 h-3 z M10.5,6 h3 v2 h-3 z M10.5,9 h3 v2 h-3 z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M10.5,12 h3 v1.6 h-1.4 v1.4 h1.4 v1.6 h-1.4 v1.4 h-1.6 v-1.4 h-1.4 v-1.6 h1.4 v-1.4 h-1.4 v-1.6 h1.4 z"/>
+</vector>
