@@ -20,6 +20,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.cryndal.files.ui.navigation.AppRoute
+import com.cryndal.files.ui.screens.ApkViewerScreen
 import com.cryndal.files.ui.screens.HomeAndBrowserScreen
 import com.cryndal.files.ui.screens.ImageViewerScreen
 import com.cryndal.files.ui.screens.PickFilesScreen
@@ -61,6 +62,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenZip = { path, name ->
                                 navController.navigate(AppRoute.ZipViewer(path, name))
+                            },
+                            onOpenApk = { path, name ->
+                                navController.navigate(AppRoute.ApkViewer(path, name))
                             }
                         )
                     }
@@ -135,6 +139,24 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenImage = { p, n ->
                                 navController.navigate(AppRoute.ImageViewer(p, n))
+                            },
+                            onOpenApk = { p, n ->
+                                navController.navigate(AppRoute.ApkViewer(p, n))
+                            },
+                            onOpenArchive = { p, n ->
+                                navController.navigate(AppRoute.ZipViewer(p, n))
+                            }
+                        )
+                    }
+
+                    composable<AppRoute.ApkViewer> { backStackEntry ->
+                        val route = backStackEntry.toRoute<AppRoute.ApkViewer>()
+                        ApkViewerScreen(
+                            path = route.path,
+                            name = route.name,
+                            onBack = { navController.popBackStack() },
+                            onBrowseContents = { p, n ->
+                                navController.navigate(AppRoute.ZipViewer(p, n))
                             }
                         )
                     }

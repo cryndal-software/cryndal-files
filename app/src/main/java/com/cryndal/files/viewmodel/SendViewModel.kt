@@ -21,6 +21,8 @@ import com.cryndal.files.transfer.QrCode
 import com.cryndal.files.transfer.ShareServer
 import com.cryndal.files.transfer.WifiDirectManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,12 +30,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
-import java.io.BufferedReader
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.InputStream
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,6 +53,7 @@ data class SendUiState(
     val browserRunning: Boolean = false,
     val browserPort: Int = -1,
     val localIp: String? = null,
+    val alternateUrls: List<String> = emptyList(),
     val qrBitmap: Bitmap? = null,
     val requestPermissionNonce: Int = 0,
     val toastMessage: String? = null
@@ -69,6 +71,8 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
     private val ctx get() = getApplication<Application>()
     private val direct = WifiDirectManager(ctx)
     private var browser: ShareServer? = null
+    private var directTransferJob: Job? = null
+    private var lanScanJob: Job? = null
     @Volatile
     private var lastProbeCount = 0
 
@@ -100,10 +104,11 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
 
             override fun onConnected(groupOwnerIp: String?, isGroupOwner: Boolean) {
                 if (_state.value.mode != MODE_DIRECT) return
+                if (_state.value.files.isEmpty() || _state.value.sending) return
                 val msg = "Connected" + (if (groupOwnerIp != null) " to $groupOwnerIp" else "") +
                     ".\nFinding the other phone…"
                 _state.update { it.copy(stateText = msg) }
-                sendToDirect(groupOwnerIp)
+                sendToDirect(groupOwnerIp, isGroupOwner)
             }
 
             override fun onState(text: String) {
@@ -121,6 +126,18 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         startDirectScan()
     }
 
+    fun syncPaths(paths: List<String>) {
+        val next = ArrayList<File>()
+        for (p in paths) {
+            val f = File(p)
+            if (f.exists() && next.none { it.absolutePath == f.absolutePath }) {
+                next.add(f)
+            }
+        }
+        _state.update { it.copy(files = next) }
+        browser?.setFiles(next)
+    }
+
     fun addPaths(paths: List<String>) {
         val current = _state.value.files.toMutableList()
         var added = false
@@ -133,18 +150,14 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (added) {
             _state.update { it.copy(files = current) }
-            if (_state.value.mode == MODE_BROWSER && browser != null) {
-                restartBrowser()
-            }
+            browser?.setFiles(current)
         }
     }
 
     fun removeFile(file: File) {
         val updated = _state.value.files.filterNot { it.absolutePath == file.absolutePath }
         _state.update { it.copy(files = updated) }
-        if (_state.value.mode == MODE_BROWSER && browser != null) {
-            restartBrowser()
-        }
+        browser?.setFiles(updated)
     }
 
     fun clearToast() {
@@ -173,12 +186,20 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                 stateText = "",
                 statusText = "",
                 progress = null,
-                localIp = NetHelper.localIp()
+                localIp = NetHelper.localIp(),
+                alternateUrls = emptyList()
             )
+        }
+        when (newMode) {
+            MODE_DIRECT -> startDirectScan()
+            MODE_LAN -> startLanScan()
+            MODE_BROWSER -> startBrowser()
         }
     }
 
     private fun stopModeWork(prevMode: Int) {
+        directTransferJob?.cancel()
+        lanScanJob?.cancel()
         direct.stop()
         if (prevMode == MODE_DIRECT) direct.removeGroup()
         stopBrowserInternal()
@@ -232,29 +253,63 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         }
         val name = device.deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: device.deviceAddress ?: "Phone"
         val alreadyIp = direct.lastOwnerIp
-        val alreadyConnected = alreadyIp != null && device.status == WifiP2pDevice.CONNECTED
+        val alreadyConnected = (alreadyIp != null || direct.lastIsGroupOwner) &&
+            device.status == WifiP2pDevice.CONNECTED
         _state.update { it.copy(stateText = "Connecting to $name…") }
         if (alreadyConnected) {
-            sendToDirect(alreadyIp)
+            sendToDirect(alreadyIp, isGroupOwner = direct.lastIsGroupOwner)
         } else {
             direct.connect(device)
         }
     }
 
-    private fun sendToDirect(ownerIp: String?) {
+    private fun sendToDirect(ownerIp: String?, isGroupOwner: Boolean) {
+        if (directTransferJob?.isActive == true || _state.value.sending) return
         val initMsg = "Connected" + (if (ownerIp != null) " to $ownerIp" else "") +
             ".\nLooking for the receiving phone…"
-        _state.update { it.copy(stateText = initMsg) }
+        _state.update { it.copy(stateText = initMsg, statusText = "Looking for receiving phone…") }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            val udp = Discover.find(2500)
+        directTransferJob = viewModelScope.launch(Dispatchers.IO) {
             var receiver: DiscoveredDevice? = null
-            for (d in udp) {
-                receiver = probeOne(d.ip, d.port)
-                if (receiver != null) break
+
+            // Allow Wi-Fi Direct DHCP/interface a moment to finish coming up
+            delay(500)
+
+            // 1) Fast path: probe the Group Owner directly (with retries) if we are the client
+            if (!isGroupOwner && !ownerIp.isNullOrBlank()) {
+                for (attempt in 0 until 4) {
+                    receiver = probePorts(ownerIp, DIRECT_PORT_BASE until DIRECT_PORT_BASE + 5, 700)
+                    if (receiver != null) break
+                    delay(600)
+                }
             }
+
+            // 2) Interface-bound UDP discovery with unicast hints (ownerIp + ARP neighbors)
             if (receiver == null) {
-                receiver = scanForReceiver(ownerIp)
+                val hints = ArrayList<String>()
+                if (!ownerIp.isNullOrBlank() && !isGroupOwner) hints.add(ownerIp)
+                for (arp in NetHelper.readArpIps()) {
+                    if (arp !in hints) hints.add(arp)
+                }
+                val udp = Discover.find(2500, extraHosts = hints)
+                for (d in udp) {
+                    receiver = probePorts(d.ip, d.port..d.port, 800) ?: d
+                    break
+                }
+            }
+
+            // 3) Check ARP neighbors directly on port 8090..8094
+            if (receiver == null) {
+                for (arp in NetHelper.readArpIps()) {
+                    if (arp == ownerIp && isGroupOwner) continue
+                    receiver = probePorts(arp, DIRECT_PORT_BASE until DIRECT_PORT_BASE + 5, 600)
+                    if (receiver != null) break
+                }
+            }
+
+            // 4) Subnet scan on P2P + Wi-Fi subnets
+            if (receiver == null) {
+                receiver = scanForReceiver(ownerIp, isGroupOwner)
             }
 
             if (receiver == null) {
@@ -263,8 +318,8 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         stateText = "Connected, but the other phone is not answering.\n" +
                             "Tried $tried addresses.\n" +
-                            "On that phone: open Received, keep it on screen, " +
-                            "then tap this phone's name again to retry."
+                            "On that phone: open Received, keep it on screen, then tap its name again to retry.",
+                        statusText = "Connected, but the receiving phone did not answer. Keep Received open on the other phone and retry."
                     )
                 }
                 return@launch
@@ -276,11 +331,12 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scanForReceiver(ownerIp: String?): DiscoveredDevice? {
+    private fun scanForReceiver(ownerIp: String?, isGroupOwner: Boolean): DiscoveredDevice? {
         val ips = LinkedHashSet<String>()
         val subnets = LinkedHashSet<String>()
+        val myIps = NetHelper.localIps().toSet()
 
-        if (ownerIp != null && ownerIp.indexOf('.') > 0) {
+        if (!isGroupOwner && !ownerIp.isNullOrBlank() && ownerIp.indexOf('.') > 0) {
             ips.add(ownerIp)
             subnets.add(ownerIp.substring(0, ownerIp.lastIndexOf('.') + 1))
         }
@@ -289,21 +345,24 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         for (ip in NetHelper.wifiIps()) addSubnet(subnets, ip)
 
         for (subnet in subnets) {
-            for (host in 1..254) ips.add("$subnet$host")
+            for (host in 1..254) {
+                val ip = "$subnet$host"
+                if (ip !in myIps) ips.add(ip)
+            }
         }
 
         val found = AtomicReference<DiscoveredDevice?>()
         val left = AtomicInteger(ips.size)
         val deadline = System.currentTimeMillis() + 12_000
-        val pool = Executors.newFixedThreadPool(48)
+        val pool = Executors.newFixedThreadPool(64)
 
         for (ip in ips) {
             pool.execute {
                 try {
                     if (found.get() != null) return@execute
-                    for (port in DIRECT_PORT_BASE until DIRECT_PORT_BASE + 10) {
+                    for (port in DIRECT_PORT_BASE until DIRECT_PORT_BASE + 4) {
                         if (found.get() != null || System.currentTimeMillis() > deadline) return@execute
-                        val d = probeOne(ip, port)
+                        val d = probeOne(ip, port, 450)
                         if (d != null) {
                             found.compareAndSet(null, d)
                             return@execute
@@ -317,7 +376,7 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
 
         while (found.get() == null && left.get() > 0 && System.currentTimeMillis() < deadline) {
             try {
-                Thread.sleep(120)
+                Thread.sleep(100)
             } catch (_: InterruptedException) {
                 break
             }
@@ -327,49 +386,113 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         return found.get()
     }
 
+    private fun probePorts(ip: String, ports: IntRange, timeoutMs: Int): DiscoveredDevice? {
+        for (p in ports) {
+            val d = probeOne(ip, p, timeoutMs)
+            if (d != null) return d
+        }
+        return null
+    }
+
     private fun addSubnet(set: MutableSet<String>, ip: String?) {
         if (ip == null) return
         val dot = ip.lastIndexOf('.')
         if (dot > 0) set.add(ip.substring(0, dot + 1))
     }
 
-    private fun probeOne(ip: String, port: Int): DiscoveredDevice? {
-        var c: HttpURLConnection? = null
+    /** Asks /info once over a network-bound socket. Returns the device when a Cryndal receiver answers. */
+    private fun probeOne(ip: String, port: Int, timeoutMs: Int = 500): DiscoveredDevice? {
         return try {
-            c = (URL("http://$ip:$port/info").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 350
-                readTimeout = 350
-                useCaches = false
-                setRequestProperty("Connection", "close")
-            }
-            if (c.responseCode != 200) return null
-            val line = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readLine() }
-            if (line != null && line.startsWith("CRYNDAL|")) {
-                DiscoveredDevice(line.substring(8).trim(), ip, port)
-            } else {
-                null
+            NetHelper.openSocket(ctx, ip, port, timeoutMs, timeoutMs).use { sock ->
+                val out = sock.getOutputStream()
+                out.write("GET /info HTTP/1.1\r\nHost: $ip:$port\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+                val raw = sock.getInputStream().bufferedReader(Charsets.UTF_8).readText()
+                val body = raw.substringAfter("\r\n\r\n", "")
+                val line = body.lineSequence().firstOrNull()?.trim()
+                if (line != null && line.startsWith("CRYNDAL|")) {
+                    DiscoveredDevice(line.substring(8).trim(), ip, port)
+                } else {
+                    null
+                }
             }
         } catch (_: Exception) {
             null
-        } finally {
-            c?.disconnect()
         }
     }
 
     // ---------- LAN ----------
 
     fun startLanScan() {
-        _state.update { it.copy(scanning = true, lanDevices = emptyList()) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val found = Discover.find(8000)
+        lanScanJob?.cancel()
+        _state.update {
+            it.copy(
+                scanning = true,
+                lanDevices = emptyList(),
+                stateText = "Looking for phones on this Wi-Fi…"
+            )
+        }
+        lanScanJob = viewModelScope.launch(Dispatchers.IO) {
+            val found = Discover.find(3500, extraHosts = NetHelper.readArpIps()).toMutableList()
+            if (found.isEmpty()) {
+                // Fallback for routers/hotspots that drop UDP broadcast (AP isolation): quick TCP probe on 8090..8092
+                val subnetHits = scanLanSubnetQuick()
+                for (hit in subnetHits) {
+                    if (found.none { it.ip == hit.ip }) found.add(hit)
+                }
+            }
             _state.update { st ->
                 if (st.mode == MODE_LAN) {
-                    st.copy(scanning = false, lanDevices = found)
+                    st.copy(
+                        scanning = false,
+                        lanDevices = found,
+                        stateText = if (found.isEmpty()) "No phone found yet." else "Tap a phone below to send."
+                    )
                 } else {
                     st.copy(scanning = false)
                 }
             }
         }
+    }
+
+    private fun scanLanSubnetQuick(): List<DiscoveredDevice> {
+        val myIps = NetHelper.localIps()
+        val targets = LinkedHashSet<String>()
+        val subnets = LinkedHashSet<String>()
+        for (ip in myIps) addSubnet(subnets, ip)
+        for (subnet in subnets) {
+            for (host in 1..254) {
+                val candidate = "$subnet$host"
+                if (candidate !in myIps) targets.add(candidate)
+            }
+        }
+        if (targets.isEmpty()) return emptyList()
+
+        val found = java.util.Collections.synchronizedList(ArrayList<DiscoveredDevice>())
+        val left = AtomicInteger(targets.size)
+        val deadline = System.currentTimeMillis() + 3500
+        val pool = Executors.newFixedThreadPool(64)
+        for (ip in targets) {
+            pool.execute {
+                try {
+                    for (port in DIRECT_PORT_BASE until DIRECT_PORT_BASE + 3) {
+                        if (System.currentTimeMillis() > deadline) return@execute
+                        val d = probeOne(ip, port, 300)
+                        if (d != null) {
+                            found.add(d)
+                            return@execute
+                        }
+                    }
+                } finally {
+                    left.decrementAndGet()
+                }
+            }
+        }
+        while (left.get() > 0 && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(80) } catch (_: InterruptedException) { break }
+        }
+        pool.shutdownNow()
+        return found.toList()
     }
 
     fun sendToManual(ip: String, port: Int) {
@@ -395,11 +518,14 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Browser ----------
 
     fun startBrowser() {
-        if (browser != null && _state.value.browserPort > 0) return
+        if (browser != null && _state.value.browserPort > 0) {
+            browser?.setFiles(_state.value.files)
+            return
+        }
         stopBrowserInternal()
 
         val srv = ShareServer()
-        for (f in _state.value.files) srv.add(f)
+        srv.setFiles(_state.value.files)
         srv.listener = object : ShareServer.Listener {
             override fun onLog(line: String) {
                 if (_state.value.mode == MODE_BROWSER) {
@@ -409,11 +535,11 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
 
             override fun onProgress(name: String, sent: Long, total: Long) {
                 if (_state.value.mode != MODE_BROWSER) return
-                val pct = if (total > 0) ((sent * 100) / total).toInt() else 0
+                val pct = if (total > 0) ((sent * 100) / total).toInt().coerceIn(0, 100) else 0
                 _state.update {
                     it.copy(
                         progress = pct,
-                        statusText = "Downloading $name  $pct%"
+                        statusText = "Sending $name  $pct%"
                     )
                 }
             }
@@ -421,14 +547,19 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val port = srv.start()
             browser = srv
-            val ip = NetHelper.localIp()
-            val link = "http://${ip ?: "127.0.0.1"}:$port"
+            val allIps = NetHelper.localIps()
+            val primaryIp = NetHelper.localIp() ?: allIps.firstOrNull()
+            val link = "http://${primaryIp ?: "127.0.0.1"}:$port"
+            val alternates = allIps
+                .filter { it != primaryIp }
+                .map { "http://$it:$port" }
             val qr = QrCode.renderBitmap(link)
             _state.update {
                 it.copy(
                     browserRunning = true,
                     browserPort = port,
-                    localIp = ip,
+                    localIp = primaryIp,
+                    alternateUrls = alternates,
                     qrBitmap = qr,
                     stateText = "Server running on port $port.\nTesting the server…"
                 )
@@ -445,6 +576,7 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     browserRunning = false,
                     browserPort = -1,
+                    alternateUrls = emptyList(),
                     qrBitmap = null,
                     stateText = "Server could not start: ${e.message}",
                     statusText = "Server could not start: ${e.message}"
@@ -455,21 +587,21 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun runSelfTest(port: Int): String {
         return try {
-            val c = (URL("http://127.0.0.1:$port/info").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 1500
-                readTimeout = 1500
-            }
-            val code = c.responseCode
-            val line = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readLine() }
-            c.disconnect()
-            if (code == 200 && line != null && line.startsWith("CRYNDAL|")) {
-                "Server test PASSED - the phone's network is OK."
-            } else {
-                "Server test FAILED (HTTP $code)."
+            NetHelper.openSocket(ctx, "127.0.0.1", port, 1500, 1500).use { sock ->
+                val out = sock.getOutputStream()
+                out.write("GET /info HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+                val raw = sock.getInputStream().bufferedReader(Charsets.UTF_8).readText()
+                val statusLine = raw.lineSequence().firstOrNull() ?: ""
+                val body = raw.substringAfter("\r\n\r\n", "")
+                if (statusLine.contains(" 200 ") && body.startsWith("CRYNDAL|")) {
+                    "Server ready - open the link above on your PC or other phone."
+                } else {
+                    "Server test FAILED ($statusLine)."
+                }
             }
         } catch (e: Exception) {
-            "Server test FAILED: ${e.message}\n" +
-                "A firewall or network-permission app may be blocking Cryndal Files. Allow network for this app."
+            "Server test FAILED: ${e.message}"
         }
     }
 
@@ -479,17 +611,13 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 browserRunning = false,
                 browserPort = -1,
+                alternateUrls = emptyList(),
                 qrBitmap = null,
                 stateText = "Server stopped",
                 statusText = "Server stopped",
                 progress = null
             )
         }
-    }
-
-    private fun restartBrowser() {
-        stopBrowserInternal()
-        startBrowser()
     }
 
     private fun stopBrowserInternal() {
@@ -501,7 +629,10 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun sendAll(ip: String, port: Int, targetName: String) {
         val queue = _state.value.files.toList()
-        if (queue.isEmpty()) return
+        if (queue.isEmpty()) {
+            _state.update { it.copy(toastMessage = "Add a file first") }
+            return
+        }
 
         _state.update {
             it.copy(
@@ -525,21 +656,22 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 try {
+                    if (!f.exists()) throw Exception("File does not exist")
                     if (f.isDirectory) {
                         val zip = File(ctx.cacheDir, "${f.name}.zip")
                         if (zip.exists()) zip.delete()
                         ArchiveHelper.zipFolder(f, zip)
                         try {
-                            upload(ip, port, zip, zip.name)
+                            uploadSocket(ip, port, zip, zip.name, f.name)
                         } finally {
                             zip.delete()
                         }
                     } else {
-                        upload(ip, port, f, f.name)
+                        uploadSocket(ip, port, f, f.name, f.name)
                     }
                     ok++
                 } catch (e: Exception) {
-                    failed.add("${f.name} (${e.message})")
+                    failed.add("${f.name} (${e.message ?: "error"})")
                 }
             }
         }
@@ -549,7 +681,7 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     sending = false,
                     progress = 100,
-                    statusText = "Sent $ok file(s) to $targetName. They are in Download/CryndalShare on that phone.",
+                    statusText = "Sent $ok file(s) to $targetName. Saved in Download/CryndalShare on that phone.",
                     stateText = "Sent $ok file(s).\nSaved in Download/CryndalShare on that phone.",
                     toastMessage = "Sent to $targetName"
                 )
@@ -558,28 +690,28 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     sending = false,
                     progress = 100,
-                    statusText = "Sent $ok file(s). Failed: $failText",
-                    stateText = "Sent $ok file(s).\nFailed: $failText",
-                    toastMessage = "Some files failed"
+                    statusText = "Sent $ok/${queue.size}. Failed: $failText",
+                    stateText = "Sent $ok/${queue.size}.\nFailed: $failText",
+                    toastMessage = "Transfer error"
                 )
             }
         }
     }
 
-    private fun upload(ip: String, port: Int, f: File, sendName: String) {
-        val url = "http://$ip:$port/upload?name=${URLEncoder.encode(sendName, "UTF-8")}"
-        val c = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 8000
-            readTimeout = 120_000
-        }
+    private fun uploadSocket(ip: String, port: Int, f: File, sendName: String, displayName: String) {
+        if (!f.canRead()) throw Exception("Permission denied reading ${f.name}")
         val len = f.length()
-        c.setFixedLengthStreamingMode(len)
-        c.setRequestProperty("Content-Type", "application/octet-stream")
+        val encoded = URLEncoder.encode(sendName, "UTF-8")
+        NetHelper.openSocket(ctx, ip, port, 8000, 120_000).use { sock ->
+            val out = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+            val headers = "POST /upload?name=$encoded HTTP/1.1\r\n" +
+                "Host: $ip:$port\r\n" +
+                "Content-Type: application/octet-stream\r\n" +
+                "Content-Length: $len\r\n" +
+                "Connection: close\r\n\r\n"
+            out.write(headers.toByteArray(Charsets.UTF_8))
 
-        BufferedInputStream(FileInputStream(f), 64 * 1024).use { input ->
-            c.outputStream.use { out ->
+            FileInputStream(f).use { input ->
                 val buf = ByteArray(64 * 1024)
                 var done = 0L
                 var lastPost = 0L
@@ -589,27 +721,74 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                     out.write(buf, 0, n)
                     done += n
                     val now = System.currentTimeMillis()
-                    if (now - lastPost > 200) {
+                    if (now - lastPost > 150 || done == len) {
                         lastPost = now
-                        val pct = if (len > 0) ((done * 100) / len).toInt() else 0
+                        val pct = if (len > 0) ((done * 100) / len).toInt().coerceIn(0, 100) else 100
                         _state.update {
                             it.copy(
                                 progress = pct,
-                                statusText = "Sending ${f.name}  $pct%  (${FileUtils.formatSize(done)} / ${FileUtils.formatSize(len)})"
+                                statusText = "Sending $displayName  $pct%  (${FileUtils.formatSize(done)} / ${FileUtils.formatSize(len)})"
                             )
                         }
                     }
                 }
-                out.flush()
+            }
+            out.flush()
+
+            val resp = readHttpResponse(sock.getInputStream())
+            if (resp.code != 200) {
+                val reason = resp.body.ifBlank { "HTTP ${resp.code}" }
+                throw Exception(reason)
             }
         }
-        val code = c.responseCode
-        c.disconnect()
-        if (code != 200) throw Exception("HTTP $code")
+    }
+
+    private data class HttpResp(val code: Int, val body: String)
+
+    private fun readHttpResponse(input: InputStream): HttpResp {
+        val statusLine = readLine(input) ?: return HttpResp(0, "Empty response")
+        val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
+        var contentLength = -1
+        while (true) {
+            val line = readLine(input) ?: break
+            if (line.isEmpty()) break
+            if (line.lowercase().startsWith("content-length:")) {
+                contentLength = line.substring(15).trim().toIntOrNull() ?: -1
+            }
+        }
+        val body = if (contentLength == 0) {
+            ""
+        } else {
+            val bo = ByteArrayOutputStream()
+            val buf = ByteArray(1024)
+            var left = if (contentLength > 0) contentLength else 4096
+            while (left > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, left))
+                if (n <= 0) break
+                bo.write(buf, 0, n)
+                left -= n
+            }
+            bo.toString("UTF-8").trim()
+        }
+        return HttpResp(code, body)
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val bo = ByteArrayOutputStream()
+        while (true) {
+            val c = input.read()
+            if (c == -1) return if (bo.size() == 0) null else bo.toString("UTF-8")
+            if (c == '\n'.code) break
+            if (c != '\r'.code) bo.write(c)
+            if (bo.size() > 8192) break
+        }
+        return bo.toString("UTF-8")
     }
 
     override fun onCleared() {
         super.onCleared()
+        directTransferJob?.cancel()
+        lanScanJob?.cancel()
         direct.close()
         stopBrowserInternal()
     }

@@ -7,13 +7,20 @@
  */
 package com.cryndal.files.transfer
 
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
+import com.cryndal.files.data.FileUtils
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
@@ -22,16 +29,24 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.Locale
 
+data class ReceivedItem(
+    val name: String,
+    val size: Long,
+    val file: File? = null,
+    val contentUri: Uri? = null,
+    val mimeType: String = "*/*"
+)
+
 /**
  * Runs on the receiving phone. Answers UDP discovery broadcasts and accepts
  * files pushed via HTTP POST /upload?name=... into Download/CryndalShare.
  */
-class ReceiveServer {
+class ReceiveServer(private val context: Context) {
 
     interface Listener {
         fun onStatus(line: String)
         fun onProgress(name: String, done: Long, total: Long)
-        fun onSaved(file: File)
+        fun onSaved(item: ReceivedItem)
     }
 
     private var server: ServerSocket? = null
@@ -51,7 +66,10 @@ class ReceiveServer {
         if (preferredPort > 0) {
             for (p in preferredPort until preferredPort + 10) {
                 try {
-                    server = ServerSocket(p)
+                    server = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(p), 50)
+                    }
                     break
                 } catch (e: IOException) {
                     last = e
@@ -60,13 +78,15 @@ class ReceiveServer {
         }
         if (server == null) {
             try {
-                server = ServerSocket(0)
+                server = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(0), 50)
+                }
             } catch (e: IOException) {
                 throw last ?: e
             }
         }
         val srv = server!!
-        srv.reuseAddress = true
         val httpPort = srv.localPort
         running = true
 
@@ -99,7 +119,7 @@ class ReceiveServer {
                         sock.send(DatagramPacket(reply, reply.size, p.address, p.port))
                     } catch (_: Exception) {
                         if (running) {
-                            try { Thread.sleep(200) } catch (_: Exception) {}
+                            try { Thread.sleep(150) } catch (_: Exception) {}
                         }
                     }
                 }
@@ -136,29 +156,33 @@ class ReceiveServer {
 
     private fun handle(s: Socket) {
         try {
-            s.soTimeout = 60_000
+            s.soTimeout = 120_000
             s.tcpNoDelay = true
             val input = BufferedInputStream(s.getInputStream(), 64 * 1024)
             val requestLine = readLine(input) ?: return
 
             var contentLength = -1L
+            var chunked = false
             while (true) {
                 val line = readLine(input) ?: break
                 if (line.isEmpty()) break
-                if (line.lowercase(Locale.US).startsWith("content-length:")) {
+                val lower = line.lowercase(Locale.US)
+                if (lower.startsWith("content-length:")) {
                     contentLength = line.substring(15).trim().toLongOrNull() ?: -1L
+                } else if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
+                    chunked = true
                 }
             }
 
             val parts = requestLine.split(" ")
-            val method = parts.getOrNull(0) ?: "GET"
+            val method = parts.getOrNull(0)?.uppercase(Locale.US) ?: "GET"
             val path = parts.getOrNull(1) ?: "/"
 
             when {
                 path == "/info" -> writeText(s, "CRYNDAL|$deviceName")
                 method == "POST" && path.startsWith("/upload") -> {
                     val name = queryParam(path, "name")?.takeIf { it.isNotBlank() } ?: "file"
-                    receiveFile(s, input, name, contentLength)
+                    receiveFile(s, input, name, contentLength, chunked)
                 }
                 path == "/" || path.startsWith("/?") -> {
                     writeText(
@@ -181,64 +205,181 @@ class ReceiveServer {
         }
     }
 
-    private fun receiveFile(s: Socket, input: InputStream, rawName: String, length: Long) {
+    private fun receiveFile(
+        s: Socket,
+        input: InputStream,
+        rawName: String,
+        length: Long,
+        chunked: Boolean
+    ) {
         val name = safeName(rawName)
+        var targetFile: File? = null
+        var targetUri: Uri? = null
+        var displayName = name
+        var outStream: OutputStream? = null
+
+        // 1) Try direct Download/CryndalShare file write first
         @Suppress("DEPRECATION")
         val dir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "CryndalShare"
         )
-        if (!dir.exists() && !dir.mkdirs()) {
-            listener?.onStatus("Could not create Download/CryndalShare")
+        try {
+            if (dir.exists() || dir.mkdirs()) {
+                var candidate = File(dir, name)
+                if (candidate.exists()) candidate = File(dir, uniqueName(dir, name))
+                outStream = FileOutputStream(candidate)
+                targetFile = candidate
+                displayName = candidate.name
+            }
+        } catch (_: Exception) {
+            outStream = null
+            targetFile = null
+        }
+
+        // 2) Fallback to MediaStore.Downloads on Android 10+ (works without All Files Access!)
+        if (outStream == null && Build.VERSION.SDK_INT >= 29) {
+            try {
+                val resolver = context.contentResolver
+                val mime = guessedMime(name)
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/CryndalShare")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    val os = resolver.openOutputStream(uri)
+                    if (os != null) {
+                        outStream = os
+                        targetUri = uri
+                    } else {
+                        resolver.delete(uri, null, null)
+                    }
+                }
+            } catch (_: Exception) {
+                outStream = null
+                targetUri = null
+            }
+        }
+
+        if (outStream == null) {
+            listener?.onStatus("Storage permission needed to save into Download/CryndalShare")
             writeText(s, "ERROR no storage permission", 500)
             return
         }
-        var target = File(dir, name)
-        if (target.exists()) target = File(dir, uniqueName(dir, name))
 
-        listener?.onStatus("Receiving ${target.name}…")
-        val fos = try {
-            FileOutputStream(target)
+        listener?.onStatus("Receiving $displayName…")
+        var done = 0L
+        var lastPost = 0L
+
+        try {
+            outStream.use { dest ->
+                val buf = ByteArray(64 * 1024)
+                if (chunked) {
+                    while (true) {
+                        val sizeLine = readLine(input) ?: break
+                        val chunkSize = sizeLine.substringBefore(';').trim().toLongOrNull(16) ?: break
+                        if (chunkSize <= 0L) {
+                            while (true) {
+                                val tr = readLine(input) ?: break
+                                if (tr.isEmpty()) break
+                            }
+                            break
+                        }
+                        var left = chunkSize
+                        while (left > 0) {
+                            val want = minOf(buf.size.toLong(), left).toInt()
+                            val n = input.read(buf, 0, want)
+                            if (n <= 0) break
+                            dest.write(buf, 0, n)
+                            done += n
+                            left -= n
+                            val now = System.currentTimeMillis()
+                            if (now - lastPost > 150) {
+                                lastPost = now
+                                listener?.onProgress(displayName, done, -1L)
+                            }
+                        }
+                        readLine(input) // trailing CRLF after chunk
+                    }
+                } else if (length >= 0) {
+                    var remaining = length
+                    while (remaining > 0) {
+                        val want = minOf(buf.size.toLong(), remaining).toInt()
+                        val n = input.read(buf, 0, want)
+                        if (n <= 0) break
+                        dest.write(buf, 0, n)
+                        done += n
+                        remaining -= n
+                        val now = System.currentTimeMillis()
+                        if (now - lastPost > 150) {
+                            lastPost = now
+                            listener?.onProgress(displayName, done, length)
+                        }
+                    }
+                } else {
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        dest.write(buf, 0, n)
+                        done += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastPost > 150) {
+                            lastPost = now
+                            listener?.onProgress(displayName, done, -1L)
+                        }
+                    }
+                }
+                dest.flush()
+            }
+
+            if (targetUri != null && Build.VERSION.SDK_INT >= 29) {
+                try {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    context.contentResolver.update(targetUri, doneValues, null, null)
+                } catch (_: Exception) {}
+            }
         } catch (e: Exception) {
-            listener?.onStatus("Cannot write to Download/CryndalShare: ${e.message}")
-            writeText(s, "ERROR cannot write to Download/CryndalShare", 500)
+            if (targetUri != null && Build.VERSION.SDK_INT >= 29) {
+                try { context.contentResolver.delete(targetUri, null, null) } catch (_: Exception) {}
+            }
+            listener?.onStatus("Write error: ${e.message}")
+            writeText(s, "ERROR ${e.message}", 500)
             return
         }
 
-        var done = 0L
-        var lastPost = 0L
-        fos.use { outStream ->
-            val buf = ByteArray(64 * 1024)
-            var remaining = length
-            while (remaining > 0) {
-                val want = minOf(buf.size.toLong(), remaining).toInt()
-                val n = input.read(buf, 0, want)
-                if (n <= 0) break
-                outStream.write(buf, 0, n)
-                done += n
-                remaining -= n
-                val now = System.currentTimeMillis()
-                if (now - lastPost > 200) {
-                    lastPost = now
-                    listener?.onProgress(target.name, done, length)
-                }
-            }
-            outStream.flush()
-        }
-
         if (length > 0 && done < length) {
-            listener?.onStatus("Partial file: ${target.name}")
+            listener?.onStatus("Partial file: $displayName")
         } else {
-            listener?.onStatus("Received ${target.name}")
+            listener?.onStatus("Received $displayName")
         }
-        listener?.onProgress(target.name, done, if (length > 0) length else done)
-        listener?.onSaved(target)
+        val finalTotal = if (length > 0) length else done
+        listener?.onProgress(displayName, done, finalTotal)
+        val mime = if (targetFile != null) FileUtils.mime(targetFile) else guessedMime(displayName)
+        listener?.onSaved(
+            ReceivedItem(
+                name = displayName,
+                size = done,
+                file = targetFile,
+                contentUri = targetUri,
+                mimeType = mime
+            )
+        )
 
         val out = s.getOutputStream()
         val body = "OK".toByteArray(Charsets.UTF_8)
         out.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
         out.write(body)
         out.flush()
+    }
+
+    private fun guessedMime(name: String): String {
+        val m = FileUtils.mime(File(name))
+        return if (m == "*/*" || m.isBlank()) "application/octet-stream" else m
     }
 
     private fun writeText(s: Socket, text: String, status: Int = 200) {

@@ -10,6 +10,7 @@ package com.cryndal.files.ui.screens
 import android.Manifest
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -17,7 +18,10 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -39,6 +44,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -56,13 +62,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -70,12 +79,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cryndal.files.R
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.PrivilegedFs
+import com.cryndal.files.data.RootHelper
+import com.cryndal.files.service.FileTaskManager
+import com.cryndal.files.shizuku.ShizukuManager
 import com.cryndal.files.ui.components.TextPromptDialog
 import com.cryndal.files.ui.theme.LocalCryndalColors
 import com.cryndal.files.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 
 private enum class PromptKind {
     SEARCH, NEW_FOLDER, NEW_FILE, RENAME, ZIP, UNZIP, EXTRACT_TO
@@ -95,20 +109,26 @@ fun HomeAndBrowserScreen(
     onNavigateToReceive: () -> Unit,
     onOpenText: (path: String, name: String, edit: Boolean) -> Unit,
     onOpenImage: (path: String, name: String) -> Unit,
-    onOpenZip: (path: String, name: String) -> Unit
+    onOpenZip: (path: String, name: String) -> Unit,
+    onOpenApk: (path: String, name: String) -> Unit
 ) {
     val st by viewModel.state.collectAsStateWithLifecycle()
+    val activeTask by FileTaskManager.taskState.collectAsStateWithLifecycle()
+    val shizukuStatus by ShizukuManager.status.collectAsStateWithLifecycle()
+
     val c = LocalCryndalColors.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
-    var showOverflowMenu by remember { mutableStateOf(false) }
-    var showSortSubmenu by remember { mutableStateOf(false) }
-    var showThemeSubmenu by remember { mutableStateOf(false) }
+    var showMenuSheet by remember { mutableStateOf(false) }
     var showNewMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var activePrompt by remember { mutableStateOf<ActivePrompt?>(null) }
     var actionTargetFile by remember { mutableStateOf<File?>(null) }
+    var apkQuickTarget by remember { mutableStateOf<File?>(null) }
+    var archiveQuickTarget by remember { mutableStateOf<File?>(null) }
+    var checksumTarget by remember { mutableStateOf<File?>(null) }
     var propertiesFile by remember { mutableStateOf<File?>(null) }
     var deleteConfirmFiles by remember { mutableStateOf<List<File>?>(null) }
 
@@ -116,6 +136,22 @@ fun HomeAndBrowserScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.onResumeRefresh()
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -170,58 +206,119 @@ fun HomeAndBrowserScreen(
         }
     }
 
-    fun openFileWithIntent(f: File) {
-        val mime = FileUtils.mime(f)
-        val uri = FileProviderLite.uriFor(ctx, f)
-        val i = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun installApkFile(f: File) {
+        scope.launch {
+            val localFile = withContext(Dispatchers.IO) {
+                PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
+            }
+            if (!localFile.exists()) {
+                viewModel.showToast("APK file not accessible")
+                return@launch
+            }
+            if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+                try {
+                    ctx.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${ctx.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    viewModel.showToast("Allow 'Install unknown apps' then tap Install again")
+                    return@launch
+                } catch (_: Exception) {
+                }
+            }
             try {
-                clipData = ClipData.newRawUri(f.name, uri)
-            } catch (_: Exception) {}
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(FileProviderLite.uriFor(ctx, localFile), "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(intent)
+            } catch (e: Exception) {
+                viewModel.showToast("Could not install APK: ${e.message}")
+            }
         }
-        try {
-            ctx.startActivity(Intent.createChooser(i, "Open"))
-        } catch (_: Exception) {
-            viewModel.showToast("No app to open ($mime)")
+    }
+
+    fun openFileWithIntent(f: File) {
+        scope.launch {
+            val actual = withContext(Dispatchers.IO) {
+                PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
+            }
+            val mime = FileUtils.mime(actual)
+            val uri = FileProviderLite.uriFor(ctx, actual)
+            val i = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    clipData = ClipData.newRawUri(actual.name, uri)
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                ctx.startActivity(Intent.createChooser(i, "Open"))
+            } catch (_: Exception) {
+                viewModel.showToast("No app to open ($mime)")
+            }
         }
     }
 
     fun openFile(f: File) {
+        val meta = st.entryMeta[f.absolutePath]
+        if (meta?.isDirectory == true) {
+            viewModel.openDir(f)
+            return
+        }
         when {
-            FileUtils.isZip(f) -> onOpenZip(f.absolutePath, f.name)
-            FileUtils.isImage(f) -> onOpenImage(f.absolutePath, f.name)
-            FileUtils.isTextFile(f) -> onOpenText(f.absolutePath, f.name, false)
+            FileUtils.isApk(f) -> apkQuickTarget = f
+            FileUtils.isSupportedArchive(f) -> archiveQuickTarget = f
+            FileUtils.isImage(f) -> {
+                scope.launch {
+                    val actual = withContext(Dispatchers.IO) {
+                        PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
+                    }
+                    onOpenImage(actual.absolutePath, f.name)
+                }
+            }
             FileUtils.isCodeFile(f) -> onOpenText(f.absolutePath, f.name, true)
+            FileUtils.isTextFile(f) -> onOpenText(f.absolutePath, f.name, false)
             else -> openFileWithIntent(f)
         }
     }
 
     fun shareFiles(files: List<File>) {
-        val uris = ArrayList<Uri>()
-        for (f in files) {
-            if (!f.isDirectory) uris.add(FileProviderLite.uriFor(ctx, f))
-        }
-        if (uris.isEmpty()) {
-            viewModel.showToast("Folders cannot be shared")
-            return
-        }
-        val send = if (uris.size == 1) {
-            Intent(Intent.ACTION_SEND).apply {
-                putExtra(Intent.EXTRA_STREAM, uris[0])
-                type = FileUtils.mime(files.first { !it.isDirectory })
+        scope.launch {
+            val uris = ArrayList<Uri>()
+            withContext(Dispatchers.IO) {
+                for (f in files) {
+                    val isDir = st.entryMeta[f.absolutePath]?.isDirectory ?: f.isDirectory
+                    if (!isDir) {
+                        val actual = PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
+                        uris.add(FileProviderLite.uriFor(ctx, actual))
+                    }
+                }
             }
-        } else {
-            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                type = "*/*"
+            if (uris.isEmpty()) {
+                viewModel.showToast("Folders cannot be shared")
+                return@launch
             }
-        }
-        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try {
-            ctx.startActivity(Intent.createChooser(send, "Share"))
-        } catch (_: Exception) {
-            viewModel.showToast("Could not share")
+            val send = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    type = FileUtils.mime(files.first())
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    type = "*/*"
+                }
+            }
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try {
+                ctx.startActivity(Intent.createChooser(send, "Share"))
+            } catch (_: Exception) {
+                viewModel.showToast("Could not share")
+            }
         }
     }
 
@@ -241,6 +338,9 @@ fun HomeAndBrowserScreen(
                     onRemoveBookmark = { viewModel.removeBookmark(it) },
                     onClose = { scope.launch { drawerState.close() } },
                     onOpenDir = { viewModel.openDir(it) },
+                    onOpenData = { viewModel.openAndroidData() },
+                    onOpenObb = { viewModel.openAndroidObb() },
+                    onOpenRootManager = { viewModel.setShowRootManagerDialog(true) },
                     onOpenRecent = { viewModel.showRecent() },
                     onOpenDebugLog = { viewModel.openDebugLog() },
                     onToast = { viewModel.showToast(it) }
@@ -257,12 +357,12 @@ fun HomeAndBrowserScreen(
                         .background(c.bg)
                         .statusBarsPadding()
                 ) {
-                    // Main Top Bar
+                    // Clean Redesigned Top Bar (No duplicate 3-dot overflow menu!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp)
-                            .padding(horizontal = 4.dp),
+                            .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
@@ -271,7 +371,7 @@ fun HomeAndBrowserScreen(
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_menu_w),
-                                contentDescription = "Menu",
+                                contentDescription = "Bookmarks & Locations",
                                 tint = c.iconDefault,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -280,37 +380,85 @@ fun HomeAndBrowserScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clickable { scope.launch { drawerState.open() } }
-                                .padding(start = 4.dp)
+                                .padding(horizontal = 4.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = st.topTitle,
-                                    fontSize = 20.sp,
+                                    fontSize = 19.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = c.textPrimary,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Spacer(Modifier.width(2.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Icon(
                                     painter = painterResource(R.drawable.ic_dropdown_w),
-                                    contentDescription = "Bookmarks",
+                                    contentDescription = "Locations",
                                     tint = c.iconDefault,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                             Text(
                                 text = st.topSub,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 color = c.textSecondary,
                                 maxLines = 1
                             )
                         }
+
+                        // Compact Root / Shizuku / R-O / R-W indicator pill in top bar!
+                        val mount = st.mountInfo
+                        val showMountBadge = !st.homeMode && (
+                            RootHelper.isSystemPath(st.currentDir.absolutePath) ||
+                                PrivilegedFs.isAndroidDataOrObb(st.currentDir.absolutePath) ||
+                                st.rootAvailable
+                            )
+                        if (showMountBadge) {
+                            val badgeText = buildString {
+                                if (PrivilegedFs.isAndroidDataOrObb(st.currentDir.absolutePath) && shizukuStatus.serviceBound) {
+                                    append("SHIZUKU")
+                                } else if (st.rootAvailable) {
+                                    append("ROOT")
+                                }
+                                if (mount != null) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(if (mount.isReadOnly) "R/O" else "R/W")
+                                }
+                            }.ifEmpty { "RESTRICTED" }
+                            val isRo = mount?.isReadOnly == true
+                            val pillColor = when {
+                                isRo -> c.orange
+                                st.rootAvailable || shizukuStatus.serviceBound -> c.green
+                                else -> c.red
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(pillColor.copy(alpha = 0.14f))
+                                    .border(1.dp, pillColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.setShowRootManagerDialog(true) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                    .testTag("top_mount_badge")
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = pillColor,
+                                    maxLines = 1
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+
                         IconButton(
                             onClick = {
                                 val root = if (st.homeMode) st.homeDir else st.currentDir
                                 activePrompt = ActivePrompt(
                                     kind = PromptKind.SEARCH,
-                                    title = "Search (${root.name} inside)",
+                                    title = "Search (${root.name.ifEmpty { "/" }})",
                                     initial = ""
                                 )
                             },
@@ -320,202 +468,225 @@ fun HomeAndBrowserScreen(
                                 painter = painterResource(R.drawable.ic_search),
                                 contentDescription = "Search",
                                 tint = c.iconDefault,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                        Box {
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
-                                modifier = Modifier.size(48.dp).testTag("btn_more_top")
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_more),
-                                    contentDescription = "More",
-                                    tint = c.iconDefault,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            OverflowMenuDropdown(
-                                expanded = showOverflowMenu,
-                                sortMode = st.sortMode,
-                                sortAsc = st.sortAsc,
-                                gridMode = st.gridMode,
-                                showHidden = st.showHidden,
-                                themeMode = st.themeMode,
-                                showSortSubmenu = showSortSubmenu,
-                                showThemeSubmenu = showThemeSubmenu,
-                                onToggleSortSubmenu = { showSortSubmenu = it },
-                                onToggleThemeSubmenu = { showThemeSubmenu = it },
-                                onDismiss = {
-                                    showOverflowMenu = false
-                                    showSortSubmenu = false
-                                    showThemeSubmenu = false
-                                },
-                                onSelectSort = { viewModel.setSortMode(it) },
-                                onToggleSortAsc = { viewModel.toggleSortOrder() },
-                                onNewFolder = {
-                                    activePrompt = ActivePrompt(PromptKind.NEW_FOLDER, "New folder", "")
-                                },
-                                onNewFile = {
-                                    activePrompt = ActivePrompt(PromptKind.NEW_FILE, "New file name (e.g., note.txt)", "")
-                                },
-                                onToggleGrid = { viewModel.toggleGridMode(openHomeIfInHome = true) },
-                                onToggleHidden = { viewModel.toggleShowHidden() },
-                                onOpenBookmarks = { scope.launch { drawerState.open() } },
-                                onStorageInfo = { viewModel.showStorageInfo() },
-                                onAbout = { viewModel.setShowAbout(true) },
-                                onStorageAccess = { openAllFilesSettings() },
-                                onDebugLog = { viewModel.openDebugLog() },
-                                onSendFolder = {
-                                    if (st.homeMode) viewModel.showToast("Open a folder first")
-                                    else onNavigateToSend(listOf(st.currentDir.absolutePath))
-                                },
-                                onCheckUpdates = { viewModel.checkUpdates(manual = true) },
-                                onSelectTheme = { viewModel.setThemeMode(it) }
+
+                        IconButton(
+                            onClick = { viewModel.toggleGridMode(openHomeIfInHome = false) },
+                            modifier = Modifier.size(48.dp).testTag("btn_view_top")
+                        ) {
+                            Icon(
+                                painter = painterResource(if (st.gridMode) R.drawable.ic_list_w else R.drawable.ic_grid_w),
+                                contentDescription = if (st.gridMode) "Switch to list view" else "Switch to grid view",
+                                tint = c.iconDefault,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
-                    // Secondary breadcrumb row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = {
-                                if (!viewModel.goUp()) {
-                                    viewModel.showToast("Already at Home")
-                                }
-                            },
-                            modifier = Modifier.size(48.dp).testTag("btn_back_up")
+                    // Secondary breadcrumb row (shown cleanly when browsing)
+                    if (!st.homeMode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 6.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_back),
-                                contentDescription = "Back",
-                                tint = c.iconDefault,
-                                modifier = Modifier.size(20.dp)
+                            IconButton(
+                                onClick = {
+                                    if (!viewModel.goUp()) {
+                                        viewModel.showToast("Already at Home")
+                                    }
+                                },
+                                modifier = Modifier.size(40.dp).testTag("btn_back_up")
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_back),
+                                    contentDescription = "Up",
+                                    tint = c.iconDefault,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = st.crumbTitle,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                             )
-                        }
-                        Text(
-                            text = st.crumbTitle,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = { viewModel.showHome() },
-                            modifier = Modifier.size(48.dp).testTag("btn_crumb_home")
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_home_w),
-                                contentDescription = "Home",
-                                tint = c.iconDefault,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            IconButton(
+                                onClick = { viewModel.refreshCurrentDir() },
+                                modifier = Modifier.size(40.dp).testTag("btn_refresh")
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_refresh_w),
+                                    contentDescription = "Refresh",
+                                    tint = c.iconDefault,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             },
             bottomBar = {
-                Surface(
-                    color = c.card,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .height(58.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Floating live mini progress bar when backgrounded!
+                    val task = activeTask
+                    AnimatedVisibility(visible = task != null && task.isRunning && task.isBackgrounded) {
+                        if (task != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.card)
+                                    .border(1.dp, c.teal.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                    .clickable { FileTaskManager.setBackgrounded(false) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                                    .testTag("task_mini_bar"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${task.title} (${if (task.progressPercent >= 0) "${task.progressPercent}%" else "…"})",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    if (task.progressPercent >= 0) {
+                                        LinearProgressIndicator(
+                                            progress = { task.progressPercent / 100f },
+                                            color = c.teal,
+                                            trackColor = c.progressTrack,
+                                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            color = c.teal,
+                                            trackColor = c.progressTrack,
+                                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "View",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = c.teal
+                                )
+                            }
+                        }
+                    }
+
+                    // Redesigned 5-slot Bottom Navigation & Action Dock (No duplicates!)
+                    Surface(
+                        color = c.card,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        IconButton(
-                            onClick = {
-                                val root = if (st.homeMode) st.homeDir else st.currentDir
-                                activePrompt = ActivePrompt(
-                                    PromptKind.SEARCH,
-                                    "Search (${root.name} inside)",
-                                    ""
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .height(62.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            DockNavItem(
+                                label = "Home",
+                                iconRes = R.drawable.ic_home_w,
+                                active = st.homeMode,
+                                onClick = { viewModel.showHome() },
+                                modifier = Modifier.weight(1f).testTag("nav_home")
+                            )
+
+                            DockNavItem(
+                                label = "Files",
+                                iconRes = R.drawable.ic_allfiles_w,
+                                active = !st.homeMode,
+                                onClick = {
+                                    if (st.homeMode) viewModel.openDir(st.homeDir)
+                                    else viewModel.refreshCurrentDir()
+                                },
+                                modifier = Modifier.weight(1f).testTag("nav_files")
+                            )
+
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                DockNavItem(
+                                    label = "New",
+                                    iconRes = R.drawable.ic_plus_w,
+                                    active = showNewMenu,
+                                    onClick = { showNewMenu = true },
+                                    modifier = Modifier.fillMaxWidth().testTag("nav_new")
                                 )
-                            },
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("nav_search")
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_search),
-                                contentDescription = "Search",
-                                tint = c.iconDefault,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.toggleGridMode() },
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("nav_view")
-                        ) {
-                            Icon(
-                                painter = painterResource(if (st.gridMode) R.drawable.ic_grid_w else R.drawable.ic_list_w),
-                                contentDescription = "List or grid",
-                                tint = c.iconDefault,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.showHome() },
-                            modifier = Modifier.weight(1f).height(52.dp).testTag("nav_home")
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_home_w),
-                                contentDescription = "Home",
-                                tint = c.teal,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            IconButton(
-                                onClick = { showNewMenu = true },
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("nav_new")
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_plus_w),
-                                    contentDescription = "New folder or file",
-                                    tint = c.iconDefault,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                DropdownMenu(
+                                    expanded = showNewMenu,
+                                    onDismissRequest = { showNewMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("New folder") },
+                                        onClick = {
+                                            showNewMenu = false
+                                            activePrompt = ActivePrompt(PromptKind.NEW_FOLDER, "New folder", "")
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("New code / text file") },
+                                        onClick = {
+                                            showNewMenu = false
+                                            activePrompt = ActivePrompt(PromptKind.NEW_FILE, "New file name (e.g., main.kt)", "")
+                                        }
+                                    )
+                                }
                             }
-                            DropdownMenu(
-                                expanded = showNewMenu,
-                                onDismissRequest = { showNewMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("New folder") },
-                                    onClick = {
-                                        showNewMenu = false
-                                        activePrompt = ActivePrompt(PromptKind.NEW_FOLDER, "New folder", "")
-                                    }
+
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                DockNavItem(
+                                    label = "Sort",
+                                    iconRes = R.drawable.ic_list_w,
+                                    active = showSortMenu,
+                                    onClick = { showSortMenu = true },
+                                    modifier = Modifier.fillMaxWidth().testTag("nav_sort")
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("New file") },
-                                    onClick = {
-                                        showNewMenu = false
-                                        activePrompt = ActivePrompt(PromptKind.NEW_FILE, "New file name (e.g., note.txt)", "")
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false }
+                                ) {
+                                    listOf("By name", "By size", "By date", "By type").forEachIndexed { idx, lbl ->
+                                        DropdownMenuItem(
+                                            text = { Text((if (st.sortMode == idx) "✓ " else "") + lbl) },
+                                            onClick = {
+                                                viewModel.setSortMode(idx)
+                                                showSortMenu = false
+                                            }
+                                        )
                                     }
-                                )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text(if (st.sortAsc) "✓ Ascending ↑" else "✓ Descending ↓") },
+                                        onClick = {
+                                            viewModel.toggleSortOrder()
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
                             }
-                        }
-                        IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("nav_more")
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_more),
-                                contentDescription = "More",
-                                tint = c.iconDefault,
-                                modifier = Modifier.size(22.dp)
+
+                            DockNavItem(
+                                label = "Menu",
+                                iconRes = R.drawable.ic_menu_w,
+                                active = showMenuSheet,
+                                onClick = { showMenuSheet = true },
+                                modifier = Modifier.weight(1f).testTag("nav_more")
                             )
                         }
                     }
@@ -531,6 +702,8 @@ fun HomeAndBrowserScreen(
                     HomeDashboard(
                         stats = st.homeStats,
                         homeDir = st.homeDir,
+                        rootActive = st.rootAvailable,
+                        shizukuReady = shizukuStatus.serviceBound,
                         onOpenDir = { viewModel.openDir(it) },
                         onOpenRecent = { viewModel.showRecent() },
                         onOpenApps = {
@@ -539,31 +712,38 @@ fun HomeAndBrowserScreen(
                             } catch (_: Exception) {
                                 0
                             }
-                            viewModel.showToast("Apps: $count")
+                            viewModel.showToast("Installed apps: $count")
                         },
-                        onOpenData = { viewModel.showToast("App data is private") },
-                        onNoDisk = { viewModel.showToast("No external disk") },
+                        onOpenData = { viewModel.openAndroidData() },
+                        onOpenObb = { viewModel.openAndroidObb() },
+                        onOpenRootManager = { viewModel.setShowRootManagerDialog(true) },
+                        onNoDisk = { viewModel.showToast("No external disk found") },
                         onOpenSend = { onNavigateToSend(emptyList()) },
                         onOpenReceive = onNavigateToReceive
                     )
                 } else {
                     FileBrowserContent(
                         entries = st.entries,
+                        entryMeta = st.entryMeta,
                         selectedPaths = st.selectedPaths,
                         selectionMode = st.selectionMode,
                         gridMode = st.gridMode,
                         searchMode = st.searchMode,
                         searchBannerText = st.searchBannerText,
+                        privilegedAccessHint = st.privilegedAccessHint,
                         clipboardCount = st.clipboardPaths.size,
                         clipboardCut = st.clipboardCut,
-                        onPaste = { viewModel.doPaste() },
+                        onPaste = {
+                            ensureNotificationPermission()
+                            viewModel.doPaste()
+                        },
                         onClearClipboard = { viewModel.clearClipboard() },
                         onCloseSearch = { viewModel.exitSearch() },
+                        onConnectShizuku = { viewModel.requestShizukuAccess() },
+                        onOpenRootManager = { viewModel.setShowRootManagerDialog(true) },
                         onItemClick = { f ->
                             if (st.selectionMode) {
                                 viewModel.toggleSelect(f)
-                            } else if (f.isDirectory) {
-                                viewModel.openDir(f)
                             } else {
                                 openFile(f)
                             }
@@ -592,17 +772,18 @@ fun HomeAndBrowserScreen(
                             if (items.isNotEmpty()) {
                                 val baseName = if (items.size == 1) {
                                     val first = items[0]
+                                    val isDir = st.entryMeta[first.absolutePath]?.isDirectory ?: first.isDirectory
                                     val nm = first.name
                                     val dot = nm.lastIndexOf('.')
-                                    if (dot > 0 && !first.isDirectory) nm.substring(0, dot) else nm
+                                    if (dot > 0 && !isDir) nm.substring(0, dot) else nm
                                 } else "archive"
-                                activePrompt = ActivePrompt(PromptKind.ZIP, "Zip file name", "$baseName.zip")
+                                activePrompt = ActivePrompt(PromptKind.ZIP, "Archive name (.zip or .7z)", "$baseName.zip")
                             }
                         },
                         onUnzipSelected = {
                             val single = st.selectedPaths.firstOrNull()?.let { File(it) }
-                            if (single != null && FileUtils.isZip(single)) {
-                                val base = single.name.removeSuffix(".zip")
+                            if (single != null && FileUtils.isSupportedArchive(single)) {
+                                val base = FileUtils.archiveBaseName(single.name)
                                 activePrompt = ActivePrompt(PromptKind.UNZIP, "Where to extract (folder name)", base, single)
                             }
                         },
@@ -614,7 +795,130 @@ fun HomeAndBrowserScreen(
         }
     }
 
-    // ---------- Dialogs ----------
+    // ---------- Bottom Sheets & Dialogs ----------
+
+    if (showMenuSheet) {
+        MenuBottomSheet(
+            sortMode = st.sortMode,
+            sortAsc = st.sortAsc,
+            gridMode = st.gridMode,
+            showHidden = st.showHidden,
+            themeMode = st.themeMode,
+            rootActive = st.rootAvailable,
+            shizukuReady = shizukuStatus.serviceBound,
+            inHome = st.homeMode,
+            onDismiss = { showMenuSheet = false },
+            onSelectSort = { viewModel.setSortMode(it) },
+            onToggleSortAsc = { viewModel.toggleSortOrder() },
+            onNewFolder = { activePrompt = ActivePrompt(PromptKind.NEW_FOLDER, "New folder", "") },
+            onNewFile = { activePrompt = ActivePrompt(PromptKind.NEW_FILE, "New file name (e.g., main.kt)", "") },
+            onToggleGrid = { viewModel.toggleGridMode(openHomeIfInHome = true) },
+            onToggleHidden = { viewModel.toggleShowHidden() },
+            onOpenBookmarks = { scope.launch { drawerState.open() } },
+            onOpenRootManager = { viewModel.setShowRootManagerDialog(true) },
+            onOpenAndroidData = { viewModel.openAndroidData() },
+            onOpenAndroidObb = { viewModel.openAndroidObb() },
+            onStorageInfo = { viewModel.showStorageInfo() },
+            onAbout = { viewModel.setShowAbout(true) },
+            onStorageAccess = { openAllFilesSettings() },
+            onDebugLog = { viewModel.openDebugLog() },
+            onSendFolder = { onNavigateToSend(listOf(st.currentDir.absolutePath)) },
+            onCheckUpdates = { viewModel.checkUpdates(manual = true) },
+            onSelectTheme = { viewModel.setThemeMode(it) }
+        )
+    }
+
+    actionTargetFile?.let { f ->
+        FileActionBottomSheet(
+            file = f,
+            meta = st.entryMeta[f.absolutePath],
+            onDismiss = { actionTargetFile = null },
+            onOpen = {
+                val isDir = st.entryMeta[f.absolutePath]?.isDirectory ?: f.isDirectory
+                if (isDir) viewModel.openDir(f) else openFile(f)
+            },
+            onOpenText = { edit -> onOpenText(f.absolutePath, f.name, edit) },
+            onInstallApk = { installApkFile(f) },
+            onInspectApk = { onOpenApk(f.absolutePath, f.name) },
+            onOpenArchive = { onOpenZip(f.absolutePath, f.name) },
+            onExtractHere = {
+                ensureNotificationPermission()
+                val base = FileUtils.archiveBaseName(f.name)
+                val parent = f.parentFile ?: st.homeDir
+                val out = File(parent, base)
+                if (out.exists()) {
+                    activePrompt = ActivePrompt(PromptKind.EXTRACT_TO, "Folder already exists — extract as", "${base}_1", f)
+                } else {
+                    viewModel.extractZip(f, out, openAfter = false)
+                }
+            },
+            onExtractToFolder = {
+                val base = FileUtils.archiveBaseName(f.name)
+                activePrompt = ActivePrompt(PromptKind.EXTRACT_TO, "Extract to folder", base, f)
+            },
+            onChecksum = { checksumTarget = f },
+            onSelect = { viewModel.enterSelection(f) },
+            onCopy = { viewModel.copySingle(f, cut = false) },
+            onMove = { viewModel.copySingle(f, cut = true) },
+            onRename = { activePrompt = ActivePrompt(PromptKind.RENAME, "Rename", f.name, f) },
+            onDelete = { deleteConfirmFiles = listOf(f) },
+            onShare = { shareFiles(listOf(f)) },
+            onSendOverWifi = { onNavigateToSend(listOf(f.absolutePath)) },
+            onZip = {
+                viewModel.enterSelection(f)
+                val nm = f.name
+                val dot = nm.lastIndexOf('.')
+                val base = if (dot > 0) nm.substring(0, dot) else nm
+                activePrompt = ActivePrompt(PromptKind.ZIP, "Archive name (.zip or .7z)", "$base.zip")
+            },
+            onProperties = { propertiesFile = f }
+        )
+    }
+
+    apkQuickTarget?.let { f ->
+        ApkQuickSheet(
+            file = f,
+            onDismiss = { apkQuickTarget = null },
+            onInstall = { installApkFile(f) },
+            onInspect = { onOpenApk(f.absolutePath, f.name) },
+            onBrowseContents = { onOpenZip(f.absolutePath, f.name) },
+            onShare = { shareFiles(listOf(f)) },
+            onSendWifi = { onNavigateToSend(listOf(f.absolutePath)) }
+        )
+    }
+
+    archiveQuickTarget?.let { f ->
+        ArchiveQuickSheet(
+            file = f,
+            onDismiss = { archiveQuickTarget = null },
+            onBrowse = { onOpenZip(f.absolutePath, f.name) },
+            onExtractHere = {
+                ensureNotificationPermission()
+                val base = FileUtils.archiveBaseName(f.name)
+                val parent = f.parentFile ?: st.homeDir
+                val out = File(parent, base)
+                if (out.exists()) {
+                    activePrompt = ActivePrompt(PromptKind.EXTRACT_TO, "Folder already exists — extract as", "${base}_1", f)
+                } else {
+                    viewModel.extractZip(f, out, openAfter = false)
+                }
+            },
+            onExtractTo = {
+                val base = FileUtils.archiveBaseName(f.name)
+                activePrompt = ActivePrompt(PromptKind.EXTRACT_TO, "Extract to folder", base, f)
+            },
+            onOpenCodeEditor = { onOpenText(f.absolutePath, f.name, true) },
+            onShare = { shareFiles(listOf(f)) }
+        )
+    }
+
+    checksumTarget?.let { f ->
+        FileChecksumDialog(
+            file = f,
+            onDismiss = { checksumTarget = null },
+            onCopied = { viewModel.showToast(it) }
+        )
+    }
 
     activePrompt?.let { p ->
         TextPromptDialog(
@@ -628,15 +932,20 @@ fun HomeAndBrowserScreen(
                     PromptKind.NEW_FOLDER -> viewModel.createNewFolder(text)
                     PromptKind.NEW_FILE -> viewModel.createNewFile(text)
                     PromptKind.RENAME -> p.targetFile?.let { viewModel.renameFile(it, text) }
-                    PromptKind.ZIP -> viewModel.zipFiles(st.selectedPaths.map { File(it) }, text)
+                    PromptKind.ZIP -> {
+                        ensureNotificationPermission()
+                        viewModel.zipFiles(st.selectedPaths.map { File(it) }, text)
+                    }
                     PromptKind.UNZIP -> p.targetFile?.let { zip ->
                         if (text.isNotEmpty()) {
+                            ensureNotificationPermission()
                             val base = if (st.homeMode) st.homeDir else st.currentDir
                             viewModel.extractZip(zip, File(base, text), openAfter = true)
                         }
                     }
                     PromptKind.EXTRACT_TO -> p.targetFile?.let { zip ->
                         if (text.isNotEmpty()) {
+                            ensureNotificationPermission()
                             val parent = zip.parentFile ?: st.homeDir
                             viewModel.extractZip(zip, File(parent, text), openAfter = false)
                         }
@@ -646,50 +955,41 @@ fun HomeAndBrowserScreen(
         )
     }
 
-    actionTargetFile?.let { f ->
-        FileActionsDialog(
-            file = f,
-            onDismiss = { actionTargetFile = null },
-            onOpen = {
-                if (f.isDirectory) viewModel.openDir(f) else openFile(f)
+    if (st.showRootManagerDialog) {
+        RootManagerDialog(
+            rootEnabled = st.rootEnabled,
+            rootAvailable = st.rootAvailable,
+            suVariant = st.suVariant,
+            mountInfo = st.mountInfo,
+            shizukuStatus = shizukuStatus,
+            onDismiss = { viewModel.setShowRootManagerDialog(false) },
+            onToggleRootEnabled = { viewModel.toggleRootEnabled(it) },
+            onTestRoot = { viewModel.testRootAccess(showSuccessToast = true) },
+            onOpenRootDir = { viewModel.openDir(File("/")) },
+            onRemountRw = { viewModel.remountCurrentPartition(readWrite = true) },
+            onRemountRo = { viewModel.remountCurrentPartition(readWrite = false) },
+            onConnectShizuku = { viewModel.requestShizukuAccess() },
+            onOpenShizukuApp = { viewModel.openShizukuApp() },
+            onOpenAndroidData = { viewModel.openAndroidData() },
+            onOpenAndroidObb = { viewModel.openAndroidObb() }
+        )
+    }
+
+    val task = activeTask
+    if (task != null && task.isRunning && !task.isBackgrounded) {
+        TaskProgressDialog(
+            task = task,
+            onToggleKeepScreenOn = { FileTaskManager.setKeepScreenOn(it) },
+            onRunInBackground = {
+                ensureNotificationPermission()
+                FileTaskManager.setBackgrounded(true)
             },
-            onOpenText = { edit -> onOpenText(f.absolutePath, f.name, edit) },
-            onExtractHere = {
-                val nm = f.name
-                val base = if (nm.lowercase(Locale.US).endsWith(".zip")) nm.substring(0, nm.length - 4) else "${nm}_extracted"
-                val parent = f.parentFile ?: st.homeDir
-                val out = File(parent, base)
-                if (out.exists()) {
-                    activePrompt = ActivePrompt(PromptKind.EXTRACT_TO, "Folder already exists — extract as", "${base}_1", f)
-                } else {
-                    viewModel.extractZip(f, out, openAfter = false)
-                }
-            },
-            onExtractToFolder = {
-                val nm = f.name
-                val base = if (nm.lowercase(Locale.US).endsWith(".zip")) nm.substring(0, nm.length - 4) else nm
-                activePrompt = ActivePrompt(PromptKind.EXTRACT_TO, "Extract to folder", base, f)
-            },
-            onSelect = { viewModel.enterSelection(f) },
-            onCopy = { viewModel.copySingle(f, cut = false) },
-            onMove = { viewModel.copySingle(f, cut = true) },
-            onRename = { activePrompt = ActivePrompt(PromptKind.RENAME, "Rename", f.name, f) },
-            onDelete = { deleteConfirmFiles = listOf(f) },
-            onShare = { shareFiles(listOf(f)) },
-            onSendOverWifi = { onNavigateToSend(listOf(f.absolutePath)) },
-            onZip = {
-                viewModel.enterSelection(f)
-                val nm = f.name
-                val dot = nm.lastIndexOf('.')
-                val base = if (dot > 0) nm.substring(0, dot) else nm
-                activePrompt = ActivePrompt(PromptKind.ZIP, "Zip file name", "$base.zip")
-            },
-            onProperties = { propertiesFile = f }
+            onCancel = { FileTaskManager.cancelCurrent() }
         )
     }
 
     propertiesFile?.let { f ->
-        FilePropertiesDialog(file = f, onDismiss = { propertiesFile = null })
+        FilePropertiesDialog(file = f, meta = st.entryMeta[f.absolutePath], onDismiss = { propertiesFile = null })
     }
 
     deleteConfirmFiles?.let { files ->
@@ -741,19 +1041,25 @@ fun HomeAndBrowserScreen(
     if (st.showNoRootDialog) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissNoRootDialog() },
-            title = { Text("Root folder needs a rooted phone") },
+            title = { Text("Root access needed for /") },
             text = {
                 Text(
-                    "Android does not let an app read the system folders (/) without root access.\n\n" +
-                        "This phone is not rooted, so there is nothing to browse here. " +
-                        "If you root the phone later (Magisk or su), Cryndal Files enables root browsing automatically."
+                    "Android does not let an unprivileged app read system folders (/) without root.\n\n" +
+                        "If your device is rooted (Magisk / KernelSU / APatch), open Root Manager to grant/test root. " +
+                        "For Android/data & obb without root, you can use Shizuku."
                 )
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.toggleHideRoot() }) { Text("Hide Root") }
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.dismissNoRootDialog() }) { Text("OK") }
+                Row {
+                    TextButton(onClick = {
+                        viewModel.dismissNoRootDialog()
+                        viewModel.setShowRootManagerDialog(true)
+                    }) { Text("Root Manager", color = c.teal, fontWeight = FontWeight.Bold) }
+                    TextButton(onClick = { viewModel.dismissNoRootDialog() }) { Text("OK") }
+                }
             }
         )
     }
@@ -799,92 +1105,44 @@ fun HomeAndBrowserScreen(
 }
 
 @Composable
-private fun OverflowMenuDropdown(
-    expanded: Boolean,
-    sortMode: Int,
-    sortAsc: Boolean,
-    gridMode: Boolean,
-    showHidden: Boolean,
-    themeMode: Int,
-    showSortSubmenu: Boolean,
-    showThemeSubmenu: Boolean,
-    onToggleSortSubmenu: (Boolean) -> Unit,
-    onToggleThemeSubmenu: (Boolean) -> Unit,
-    onDismiss: () -> Unit,
-    onSelectSort: (Int) -> Unit,
-    onToggleSortAsc: () -> Unit,
-    onNewFolder: () -> Unit,
-    onNewFile: () -> Unit,
-    onToggleGrid: () -> Unit,
-    onToggleHidden: () -> Unit,
-    onOpenBookmarks: () -> Unit,
-    onStorageInfo: () -> Unit,
-    onAbout: () -> Unit,
-    onStorageAccess: () -> Unit,
-    onDebugLog: () -> Unit,
-    onSendFolder: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onSelectTheme: (Int) -> Unit
+private fun DockNavItem(
+    label: String,
+    @DrawableRes iconRes: Int,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        when {
-            showSortSubmenu -> {
-                DropdownMenuItem(
-                    text = { Text("← Sort") },
-                    onClick = { onToggleSortSubmenu(false) }
-                )
-                HorizontalDivider()
-                listOf("By name", "By size", "By date", "By type").forEachIndexed { idx, label ->
-                    DropdownMenuItem(
-                        text = { Text((if (sortMode == idx) "✓ " else "") + label) },
-                        onClick = {
-                            onSelectSort(idx)
-                            onDismiss()
-                        }
-                    )
-                }
-            }
-            showThemeSubmenu -> {
-                DropdownMenuItem(
-                    text = { Text("← Theme") },
-                    onClick = { onToggleThemeSubmenu(false) }
-                )
-                HorizontalDivider()
-                listOf("Follow system", "Light", "Dark").forEachIndexed { idx, label ->
-                    DropdownMenuItem(
-                        text = { Text((if (themeMode == idx) "✓ " else "") + label) },
-                        onClick = {
-                            onSelectTheme(idx)
-                            onDismiss()
-                        }
-                    )
-                }
-            }
-            else -> {
-                DropdownMenuItem(text = { Text("Sort  ▸") }, onClick = { onToggleSortSubmenu(true) })
-                DropdownMenuItem(
-                    text = { Text(if (sortAsc) "Order: Ascending ↑" else "Order: Descending ↓") },
-                    onClick = { onToggleSortAsc(); onDismiss() }
-                )
-                DropdownMenuItem(text = { Text("New folder") }, onClick = { onDismiss(); onNewFolder() })
-                DropdownMenuItem(text = { Text("New file") }, onClick = { onDismiss(); onNewFile() })
-                DropdownMenuItem(
-                    text = { Text(if (gridMode) "List view" else "Grid view") },
-                    onClick = { onToggleGrid(); onDismiss() }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (showHidden) "Hide hidden files" else "Show hidden files") },
-                    onClick = { onToggleHidden(); onDismiss() }
-                )
-                DropdownMenuItem(text = { Text("Bookmarks") }, onClick = { onDismiss(); onOpenBookmarks() })
-                DropdownMenuItem(text = { Text("Storage info") }, onClick = { onDismiss(); onStorageInfo() })
-                DropdownMenuItem(text = { Text("About") }, onClick = { onDismiss(); onAbout() })
-                DropdownMenuItem(text = { Text("Storage access") }, onClick = { onDismiss(); onStorageAccess() })
-                DropdownMenuItem(text = { Text("Debug log") }, onClick = { onDismiss(); onDebugLog() })
-                DropdownMenuItem(text = { Text("Send this folder (Wi-Fi)") }, onClick = { onDismiss(); onSendFolder() })
-                DropdownMenuItem(text = { Text("Check for updates") }, onClick = { onDismiss(); onCheckUpdates() })
-                DropdownMenuItem(text = { Text("Theme  ▸") }, onClick = { onToggleThemeSubmenu(true) })
-            }
+    val c = LocalCryndalColors.current
+    val tint = if (active) c.teal else c.navIcon
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (active) c.teal.copy(alpha = 0.14f) else Color.Transparent)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
         }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = tint,
+            maxLines = 1
+        )
     }
 }

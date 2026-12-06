@@ -1,0 +1,314 @@
+package com.cryndal.files.shizuku
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.IBinder
+import com.cryndal.files.BuildConfig
+import com.cryndal.files.data.Dbg
+import com.cryndal.files.data.PrivilegedEntry
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import rikka.shizuku.Shizuku
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+data class ShizukuStatus(
+    val installed: Boolean = false,
+    val running: Boolean = false,
+    val permissionGranted: Boolean = false,
+    val serviceBound: Boolean = false,
+    val uid: Int = -1
+)
+
+object ShizukuManager {
+
+    private const val REQ_CODE = 11042
+
+    private val _status = MutableStateFlow(ShizukuStatus())
+    val status: StateFlow<ShizukuStatus> = _status.asStateFlow()
+
+    @Volatile
+    private var fileService: IShizukuFileService? = null
+
+    @Volatile
+    private var initialized = false
+
+    private var appContext: Context? = null
+
+    private val userServiceArgs by lazy {
+        Shizuku.UserServiceArgs(
+            ComponentName(BuildConfig.APPLICATION_ID, ShizukuFileService::class.java.name)
+        )
+            .daemon(false)
+            .processNameSuffix("shizuku_files")
+            .tag("CryndalShizukuFileService")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+    }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            if (service != null && service.pingBinder()) {
+                val iface = IShizukuFileService.Stub.asInterface(service)
+                fileService = iface
+                val uid = try {
+                    iface.uid
+                } catch (_: Throwable) {
+                    -1
+                }
+                Dbg.log("Shizuku UserService connected (uid=$uid)")
+                refreshStatus(bound = true, uid = uid)
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            fileService = null
+            Dbg.log("Shizuku UserService disconnected")
+            refreshStatus(bound = false, uid = -1)
+        }
+    }
+
+    private val binderListener = Shizuku.OnBinderReceivedListener {
+        refreshStatus()
+        if (hasPermission()) bindServiceIfReady()
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        fileService = null
+        refreshStatus(bound = false, uid = -1)
+    }
+
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == REQ_CODE) {
+            val granted = grantResult == PackageManager.PERMISSION_GRANTED
+            Dbg.log("Shizuku permission result: granted=$granted")
+            refreshStatus()
+            if (granted) bindServiceIfReady()
+        }
+    }
+
+    @Synchronized
+    fun init(ctx: Context) {
+        appContext = ctx.applicationContext
+        if (!initialized) {
+            initialized = true
+            try {
+                Shizuku.addBinderReceivedListenerSticky(binderListener)
+                Shizuku.addBinderDeadListener(binderDeadListener)
+                Shizuku.addRequestPermissionResultListener(permissionListener)
+            } catch (t: Throwable) {
+                Dbg.log("Shizuku init warning: ${t.message}")
+            }
+        }
+        refreshStatus()
+        if (isRunning() && hasPermission()) {
+            bindServiceIfReady()
+        }
+    }
+
+    fun isInstalled(ctx: Context): Boolean {
+        return try {
+            ctx.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isRunning(): Boolean {
+        return try {
+            Shizuku.pingBinder()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun hasPermission(): Boolean {
+        return try {
+            isRunning() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isReady(): Boolean = fileService?.asBinder()?.pingBinder() == true
+
+    fun refreshStatus(bound: Boolean = isReady(), uid: Int = _status.value.uid) {
+        val ctx = appContext
+        val installed = ctx?.let { isInstalled(it) } ?: false
+        val running = isRunning()
+        val perm = if (running) hasPermission() else false
+        val actualUid = if (bound && uid < 0) {
+            try {
+                fileService?.uid ?: -1
+            } catch (_: Throwable) {
+                -1
+            }
+        } else if (!bound) -1 else uid
+
+        _status.value = ShizukuStatus(
+            installed = installed || running,
+            running = running,
+            permissionGranted = perm,
+            serviceBound = bound,
+            uid = actualUid
+        )
+    }
+
+    fun requestPermissionOrBind(ctx: Context): String {
+        init(ctx)
+        if (!isRunning()) {
+            return if (isInstalled(ctx)) {
+                "Shizuku is installed but not running. Start Shizuku first."
+            } else {
+                "Shizuku app is not installed."
+            }
+        }
+        return if (hasPermission()) {
+            bindServiceIfReady()
+            "Connecting to Shizuku…"
+        } else {
+            try {
+                Shizuku.requestPermission(REQ_CODE)
+                "Requested Shizuku permission"
+            } catch (t: Throwable) {
+                "Shizuku permission error: ${t.message}"
+            }
+        }
+    }
+
+    fun openShizukuApp(ctx: Context): Boolean {
+        val launch = ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(launch)
+            return true
+        }
+        return false
+    }
+
+    fun bindServiceIfReady() {
+        if (!isRunning() || !hasPermission()) return
+        if (isReady()) {
+            refreshStatus(bound = true)
+            return
+        }
+        try {
+            Shizuku.bindUserService(userServiceArgs, serviceConnection)
+        } catch (t: Throwable) {
+            Dbg.log("Shizuku bind error: ${t.message}")
+        }
+    }
+
+    fun listEntries(dirPath: String): List<PrivilegedEntry>? {
+        val svc = fileService ?: return null
+        return try {
+            if (!svc.asBinder().pingBinder()) return null
+            val raw = svc.listEntries(dirPath) ?: return null
+            raw.mapNotNull { line ->
+                val parts = line.split('|', limit = 5)
+                if (parts.size < 4) return@mapNotNull null
+                val isDir = parts[0] == "D"
+                val name = parts[1]
+                val size = parts[2].toLongOrNull() ?: 0L
+                val mtime = parts[3].toLongOrNull() ?: 0L
+                val perms = parts.getOrNull(4) ?: ""
+                val full = if (dirPath.endsWith("/")) "$dirPath$name" else "$dirPath/$name"
+                PrivilegedEntry(
+                    name = name,
+                    path = full,
+                    isDirectory = isDir,
+                    size = size,
+                    lastModifiedMs = mtime,
+                    permissions = perms,
+                    fromShizuku = true
+                )
+            }
+        } catch (t: Throwable) {
+            Dbg.log("Shizuku listEntries($dirPath) failed: ${t.message}")
+            null
+        }
+    }
+
+    fun copyToLocalFile(srcPath: String, localDst: File): Boolean {
+        val svc = fileService ?: return false
+        return try {
+            val pfd = svc.openRead(srcPath) ?: return false
+            pfd.use { fd ->
+                localDst.parentFile?.mkdirs()
+                FileInputStream(fd.fileDescriptor).use { input ->
+                    FileOutputStream(localDst).use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun copyFromLocalFile(localSrc: File, dstPath: String): Boolean {
+        val svc = fileService ?: return false
+        return try {
+            val pfd = svc.openWrite(dstPath) ?: return false
+            pfd.use { fd ->
+                FileInputStream(localSrc).use { input ->
+                    FileOutputStream(fd.fileDescriptor).use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun mkdirs(path: String): Boolean = try {
+        fileService?.mkdirs(path) == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun createNewFile(path: String): Boolean = try {
+        fileService?.createNewFile(path) == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun deletePath(path: String): Boolean = try {
+        fileService?.deletePath(path) == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun renamePath(oldPath: String, newPath: String): Boolean = try {
+        fileService?.renamePath(oldPath, newPath) == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun copyPath(srcPath: String, dstPath: String): Boolean = try {
+        fileService?.copyPath(srcPath, dstPath) == true
+    } catch (_: Throwable) {
+        false
+    }
+}

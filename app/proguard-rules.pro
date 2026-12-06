@@ -9,3 +9,24 @@
 -keepclassmembers class com.cryndal.files.ui.navigation.AppRoute** {
     *;
 }
+
+# Pure-Java archive dependencies (optional desktop/compressor backends not bundled)
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.apache.commons.io.**
+-dontwarn org.apache.commons.codec.**
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.**
+-dontwarn org.tukaani.xz.**
+-dontwarn com.github.junrar.**
+-dontwarn org.slf4j.**
+-dontwarn org.osgi.**
+-dontwarn java.awt.**
+-dontwarn java.beans.**
+-dontwarn javax.naming.**
+-dontwarn javax.crypto.**
+
+# Shizuku UserService (loaded in remote privileged process via reflection)
+-keep class com.cryndal.files.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+
+

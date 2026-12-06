@@ -40,4 +40,10 @@ sealed interface AppRoute {
         val path: String,
         val name: String
     ) : AppRoute
+
+    @Serializable
+    data class ApkViewer(
+        val path: String,
+        val name: String
+    ) : AppRoute
 }

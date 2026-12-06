@@ -13,8 +13,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.NetworkInfo
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Handler
@@ -38,6 +40,8 @@ class WifiDirectManager(private val context: Context) {
     private var listening = false
     private var scanning = false
     var lastOwnerIp: String? = null
+        private set
+    var lastIsGroupOwner: Boolean = false
         private set
     private var connectedReported = false
     private val handler = Handler(Looper.getMainLooper())
@@ -89,9 +93,10 @@ class WifiDirectManager(private val context: Context) {
             addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+            addAction(WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION)
         }
         if (Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(rec, filter, Context.RECEIVER_NOT_EXPORTED)
+            context.registerReceiver(rec, filter, Context.RECEIVER_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
             context.registerReceiver(rec, filter)
@@ -105,18 +110,48 @@ class WifiDirectManager(private val context: Context) {
         when (i.action) {
             WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                 m.requestPeers(c) { list ->
+                    scanning = false
                     val out = ArrayList<WifiP2pDevice>()
                     list?.deviceList?.let { out.addAll(it) }
                     listener?.onPeers(out)
                 }
             }
             WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
-                connectedReported = false
-                resolveConnection(0)
+                @Suppress("DEPRECATION")
+                val p2pInfo = if (Build.VERSION.SDK_INT >= 33) {
+                    i.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_INFO, WifiP2pInfo::class.java)
+                } else {
+                    i.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_INFO)
+                }
+                @Suppress("DEPRECATION")
+                val netInfo = if (Build.VERSION.SDK_INT >= 33) {
+                    i.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO, NetworkInfo::class.java)
+                } else {
+                    i.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO)
+                }
+                if (p2pInfo?.groupFormed == false || netInfo?.isConnected == false) {
+                    connectedReported = false
+                }
+                if (p2pInfo?.groupFormed == true && (p2pInfo.groupOwnerAddress?.hostAddress != null || p2pInfo.isGroupOwner)) {
+                    reportConnected(p2pInfo.groupOwnerAddress?.hostAddress, p2pInfo.isGroupOwner)
+                } else if (netInfo == null || netInfo.isConnected) {
+                    resolveConnection(0)
+                }
             }
         }
     }
 
+    private fun reportConnected(ip: String?, isOwner: Boolean) {
+        if (!connectedReported) {
+            connectedReported = true
+            lastOwnerIp = ip
+            lastIsGroupOwner = isOwner
+            handler.removeCallbacks(watchRunnable)
+            listener?.onConnected(ip, isOwner)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private fun resolveConnection(attempt: Int) {
         val m = manager ?: return
         val c = channel ?: return
@@ -125,16 +160,12 @@ class WifiDirectManager(private val context: Context) {
             val owner = info?.isGroupOwner == true
             val ip = info?.groupOwnerAddress?.hostAddress
             if (formed && (ip != null || owner)) {
-                if (!connectedReported) {
-                    connectedReported = true
-                    lastOwnerIp = ip
-                    listener?.onConnected(ip, owner)
-                }
+                reportConnected(ip, owner)
                 return@requestConnectionInfo
             }
-            if (attempt < 12) {
+            if (attempt < 14) {
                 handler.postDelayed({ resolveConnection(attempt + 1) }, 700)
-            } else if (attempt == 12) {
+            } else if (attempt == 14 && !connectedReported) {
                 listener?.onState("Could not get the other phone's address. Turn Wi-Fi off and on, then try again.")
             }
         }
@@ -146,15 +177,28 @@ class WifiDirectManager(private val context: Context) {
             listener?.onState("This phone has no Wi-Fi Direct")
             return
         }
-        if (scanning) return
         scanning = true
         listener?.onState("Searching for phones…")
+        handler.postDelayed({ scanning = false }, 8000)
         try {
             manager?.discoverPeers(channel, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {}
+                override fun onSuccess() {
+                    // Request current peers immediately in case broadcast is delayed
+                    try {
+                        manager?.requestPeers(channel) { list ->
+                            val out = ArrayList<WifiP2pDevice>()
+                            list?.deviceList?.let { out.addAll(it) }
+                            if (out.isNotEmpty()) {
+                                scanning = false
+                                listener?.onPeers(out)
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+
                 override fun onFailure(reason: Int) {
                     scanning = false
-                    listener?.onState("Search failed (code $reason). Turn Wi-Fi on and try again.")
+                    listener?.onState("Search failed (code $reason). Turn Wi-Fi and Location on, then try again.")
                 }
             })
         } catch (t: Throwable) {
@@ -174,6 +218,7 @@ class WifiDirectManager(private val context: Context) {
                 override fun onSuccess() {
                     listener?.onState("Visible as Wi-Fi Direct device")
                 }
+
                 override fun onFailure(reason: Int) {
                     if (reason == WifiP2pManager.ERROR || reason == WifiP2pManager.BUSY) {
                         listener?.onState("Wi-Fi Direct group already active")
@@ -198,7 +243,10 @@ class WifiDirectManager(private val context: Context) {
         lastOwnerIp = null
         try {
             manager?.connect(channel, config, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() { listener?.onState("Connecting…") }
+                override fun onSuccess() {
+                    listener?.onState("Connecting…")
+                }
+
                 override fun onFailure(reason: Int) {
                     listener?.onState("Could not connect (code $reason)")
                 }
@@ -232,7 +280,7 @@ class WifiDirectManager(private val context: Context) {
 
     fun stop() {
         scanning = false
-        handler.removeCallbacks(watchRunnable)
+        handler.removeCallbacksAndMessages(null)
         if (listening && receiver != null) {
             try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
             listening = false

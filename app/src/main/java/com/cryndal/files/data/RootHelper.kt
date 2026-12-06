@@ -7,39 +7,91 @@
  */
 package com.cryndal.files.data
 
+import android.content.Context
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+data class PrivilegedEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val size: Long = 0L,
+    val lastModifiedMs: Long = 0L,
+    val permissions: String = "",
+    val symlinkTarget: String? = null,
+    val fromRoot: Boolean = false,
+    val fromShizuku: Boolean = false
+)
+
+data class MountInfo(
+    val mountPoint: String,
+    val fsType: String,
+    val device: String,
+    val isReadOnly: Boolean,
+    val isSystemPartition: Boolean
+)
 
 /**
- * Root detection. Android refuses to list "/" for a normal app (SELinux).
- * Checks whether `su -c id` answers with uid=0 and lists "/" via su when available.
+ * Root Manager & privileged root filesystem helper.
+ * Supports su detection, Magisk/KernelSU variant detection, R/O vs R/W partition status,
+ * remounting, and root file browsing/editing/copying/deletion.
  */
 object RootHelper {
 
+    private const val PREF_NAME = "cryndal_files"
+    private const val KEY_ROOT_ENABLED = "root_manager_enabled"
+
     @Volatile
-    private var cached: Boolean? = null
+    private var cachedSuAvailable: Boolean? = null
+
+    @Volatile
+    private var rootEnabledPref: Boolean = true
+
+    fun init(ctx: Context) {
+        rootEnabledPref = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ROOT_ENABLED, true)
+    }
+
+    fun isRootEnabled(): Boolean = rootEnabledPref
+
+    fun setRootEnabled(ctx: Context, enabled: Boolean) {
+        rootEnabledPref = enabled
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ROOT_ENABLED, enabled).apply()
+        if (enabled && cachedSuAvailable != true) {
+            cachedSuAvailable = null
+        }
+    }
 
     @Synchronized
-    fun available(): Boolean {
-        cached?.let { return it }
+    fun available(forceRefresh: Boolean = false): Boolean {
+        if (!forceRefresh) {
+            cachedSuAvailable?.let { return it }
+        }
         if (!hasSuBinary()) {
-            cached = false
+            cachedSuAvailable = false
             return false
         }
         val res = trySu()
-        cached = res
+        cachedSuAvailable = res
         return res
     }
 
-    private fun hasSuBinary(): Boolean {
+    fun isRootActive(): Boolean = rootEnabledPref && available(forceRefresh = false)
+
+    fun hasSuBinary(): Boolean {
         val paths = arrayOf(
             "/system/bin/su",
             "/system/xbin/su",
             "/sbin/su",
             "/su/bin/su",
             "/system/sbin/su",
-            "/vendor/bin/su"
+            "/vendor/bin/su",
+            "/debug_ramdisk/su",
+            "/apex/com.android.runtime/bin/su"
         )
         return paths.any { p ->
             try {
@@ -51,16 +103,20 @@ object RootHelper {
     }
 
     private fun trySu(): Boolean {
+        val out = runSuCommand("id", timeoutMs = 2500)
+        return out != null && out.contains("uid=0")
+    }
+
+    fun suVersion(): String? {
+        if (!hasSuBinary()) return null
         var p: Process? = null
         return try {
-            p = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
-            val proc = p
-            val done = booleanArrayOf(false)
+            p = Runtime.getRuntime().exec(arrayOf("su", "-v"))
+            val sb = StringBuilder()
             val t = Thread {
                 try {
-                    BufferedReader(InputStreamReader(proc.inputStream)).use { r ->
-                        val line = r.readLine()
-                        done[0] = line != null && line.contains("uid=0")
+                    BufferedReader(InputStreamReader(p.inputStream)).use { r ->
+                        sb.append(r.readLine() ?: "")
                     }
                 } catch (_: Throwable) {
                 }
@@ -68,39 +124,270 @@ object RootHelper {
                 isDaemon = true
                 start()
             }
-            t.join(1800)
-            if (t.isAlive) {
-                try { p.destroy() } catch (_: Throwable) {}
-                false
-            } else {
-                done[0]
-            }
-        } catch (_: Throwable) {
-            false
-        } finally {
-            try { p?.destroy() } catch (_: Throwable) {}
-        }
-    }
-
-    fun listAsRoot(path: String): List<String>? {
-        if (!available()) return null
-        var p: Process? = null
-        return try {
-            p = Runtime.getRuntime().exec(arrayOf("su", "-c", "ls -a ${quote(path)}"))
-            p.waitFor()
-            val out = ArrayList<String>()
-            BufferedReader(InputStreamReader(p.inputStream)).use { r ->
-                while (true) {
-                    val line = r.readLine() ?: break
-                    if (line.isNotEmpty() && line != "." && line != "..") out.add(line)
-                }
-            }
-            if (out.isEmpty()) null else out
+            t.join(1200)
+            sb.toString().trim().ifEmpty { null }
         } catch (_: Throwable) {
             null
         } finally {
             try { p?.destroy() } catch (_: Throwable) {}
         }
+    }
+
+    private fun runSuCommand(cmd: String, timeoutMs: Long = 5000): String? {
+        var p: Process? = null
+        return try {
+            p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            val proc = p
+            val out = StringBuilder()
+            val err = StringBuilder()
+            val tOut = Thread {
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { r ->
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            out.append(line).append('\n')
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply { isDaemon = true; start() }
+            val tErr = Thread {
+                try {
+                    BufferedReader(InputStreamReader(proc.errorStream)).use { r ->
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            err.append(line).append('\n')
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply { isDaemon = true; start() }
+
+            tOut.join(timeoutMs)
+            tErr.join(500)
+            if (tOut.isAlive) {
+                try { proc.destroy() } catch (_: Throwable) {}
+                return null
+            }
+            val code = try { proc.waitFor() } catch (_: Throwable) { -1 }
+            val result = out.toString()
+            if (code == 0 || result.isNotBlank()) result else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { p?.destroy() } catch (_: Throwable) {}
+        }
+    }
+
+    fun isSystemPath(path: String): Boolean {
+        val norm = if (path.isEmpty()) "/" else path
+        if (norm == "/") return true
+        return !norm.startsWith("/storage/emulated") && !norm.startsWith("/sdcard")
+    }
+
+    fun getMountInfo(path: String): MountInfo? {
+        val norm = if (path.isEmpty()) "/" else path
+        val lines = try {
+            File("/proc/mounts").readLines()
+        } catch (_: Throwable) {
+            if (isRootActive()) {
+                runSuCommand("cat /proc/mounts", 2000)?.lines() ?: emptyList()
+            } else emptyList()
+        }
+
+        var bestMatch: MountInfo? = null
+        var bestLen = -1
+
+        for (line in lines) {
+            val parts = line.split(' ')
+            if (parts.size < 4) continue
+            val dev = parts[0]
+            val mp = parts[1].replace("\\040", " ")
+            val fs = parts[2]
+            val opts = parts[3].split(',')
+
+            val matches = norm == mp ||
+                mp == "/" ||
+                norm.startsWith(if (mp.endsWith("/")) mp else "$mp/")
+            if (matches && mp.length > bestLen) {
+                bestLen = mp.length
+                val ro = opts.contains("ro") && !opts.contains("rw")
+                bestMatch = MountInfo(
+                    mountPoint = mp,
+                    fsType = fs,
+                    device = dev,
+                    isReadOnly = ro,
+                    isSystemPartition = isSystemPath(norm)
+                )
+            }
+        }
+        return bestMatch
+    }
+
+    fun remount(mountPoint: String, readWrite: Boolean): Pair<Boolean, String> {
+        if (!available(forceRefresh = true)) {
+            return false to "Root access not available"
+        }
+        val mode = if (readWrite) "rw" else "ro"
+        val qMp = quote(mountPoint)
+        val cmd = "mount -o $mode,remount $qMp 2>&1 || mount -o remount,$mode $qMp 2>&1"
+        val out = runSuCommand(cmd, timeoutMs = 4000)?.trim().orEmpty()
+        val refreshed = getMountInfo(mountPoint)
+        val ok = refreshed != null && refreshed.isReadOnly == !readWrite
+        val msg = when {
+            ok -> "$mountPoint mounted as ${if (readWrite) "R/W" else "R/O"}"
+            out.isNotEmpty() -> out
+            else -> "Remount ${if (readWrite) "R/W" else "R/O"} blocked (dm-verity / dynamic partition)"
+        }
+        return ok to msg
+    }
+
+    fun listAsRoot(path: String): List<String>? {
+        return listEntriesAsRoot(path)?.map { it.name }
+    }
+
+    fun listEntriesAsRoot(path: String): List<PrivilegedEntry>? {
+        if (!isRootActive()) return null
+        val target = if (path == "/") "/" else path.trimEnd('/')
+        val cmd = "ls -la ${quote(target)}"
+        val raw = runSuCommand(cmd, timeoutMs = 5000) ?: return null
+        val out = ArrayList<PrivilegedEntry>()
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+
+        for (line in raw.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("total ")) continue
+            val parsed = parseLsLine(trimmed, target, isoFmt) ?: continue
+            if (parsed.name == "." || parsed.name == "..") continue
+            out.add(parsed)
+        }
+        return out
+    }
+
+    private fun parseLsLine(line: String, parentDir: String, isoFmt: SimpleDateFormat): PrivilegedEntry? {
+        // Format examples (toybox/toolbox):
+        // drwxr-xr-x 2 root root 4096 2026-12-06 05:30 system
+        // -rw-r--r-- 1 0    0    1234 2026-12-06 05:30 build.prop
+        // lrwxrwxrwx 1 root root   11 2026-12-06 05:30 bin -> /system/bin
+        // drwxr-xr-x 2 root root 4096 Dec  6 05:30 foo
+        if (line.length < 10) return null
+        val typeChar = line[0]
+        if (typeChar !in charArrayOf('d', '-', 'l', 'c', 'b', 'p', 's')) return null
+
+        val tokens = ArrayList<String>(8)
+        var i = 0
+        val n = line.length
+        while (i < n && tokens.size < 7) {
+            while (i < n && line[i] == ' ') i++
+            if (i >= n) break
+            val start = i
+            while (i < n && line[i] != ' ') i++
+            tokens.add(line.substring(start, i))
+        }
+        if (tokens.size < 6) return null
+        val perms = tokens[0]
+
+        // Locate date token index: either YYYY-MM-DD HH:MM (tokens 5 & 6) or Mon DD HH:MM/YYYY
+        var nameStartIdx = i
+        var size = 0L
+        var mtime = 0L
+
+        val dateIsoMatch = Regex("""\d{4}-\d{2}-\d{2}""").matches(tokens.getOrNull(5) ?: "")
+        if (dateIsoMatch && tokens.size >= 7) {
+            size = tokens[4].toLongOrNull() ?: 0L
+            mtime = try {
+                isoFmt.parse("${tokens[5]} ${tokens[6]}")?.time ?: 0L
+            } catch (_: Throwable) {
+                0L
+            }
+            nameStartIdx = i
+        } else {
+            // Try matching Mon DD HH:MM or Mon DD YYYY (3 tokens after size -> token index 5,6,7)
+            size = tokens[4].toLongOrNull() ?: 0L
+            while (nameStartIdx < n && line[nameStartIdx] == ' ') nameStartIdx++
+            // advance 1 more token for 3-token dates
+            var j = nameStartIdx
+            while (j < n && line[j] != ' ') j++
+            while (j < n && line[j] == ' ') j++
+            if (j < n) nameStartIdx = j
+        }
+
+        while (nameStartIdx < n && line[nameStartIdx] == ' ') nameStartIdx++
+        if (nameStartIdx >= n) return null
+
+        var rawName = line.substring(nameStartIdx)
+        var symlinkTarget: String? = null
+        if (typeChar == 'l') {
+            val arrow = rawName.indexOf(" -> ")
+            if (arrow > 0) {
+                symlinkTarget = rawName.substring(arrow + 4).trim()
+                rawName = rawName.substring(0, arrow)
+            }
+        }
+        val cleanName = rawName.trim()
+        if (cleanName.isEmpty()) return null
+        val fullPath = if (parentDir == "/") "/$cleanName" else "$parentDir/$cleanName"
+        val isDir = typeChar == 'd' || (typeChar == 'l' && isDirectoryAsRoot(fullPath))
+
+        return PrivilegedEntry(
+            name = cleanName,
+            path = fullPath,
+            isDirectory = isDir,
+            size = if (isDir) 0L else size,
+            lastModifiedMs = mtime,
+            permissions = perms,
+            symlinkTarget = symlinkTarget,
+            fromRoot = true
+        )
+    }
+
+    fun isDirectoryAsRoot(path: String): Boolean {
+        if (!isRootActive()) return false
+        val out = runSuCommand("test -d ${quote(path)} && echo DIR", timeoutMs = 1500)
+        return out?.trim() == "DIR"
+    }
+
+    fun copyToLocalFile(srcPath: String, localDst: File): Boolean {
+        if (!isRootActive()) return false
+        localDst.parentFile?.mkdirs()
+        val cmd = "cat ${quote(srcPath)} > ${quote(localDst.absolutePath)} && chmod 644 ${quote(localDst.absolutePath)}"
+        return runSuCommand(cmd, timeoutMs = 15000) != null && localDst.exists()
+    }
+
+    fun copyFromLocalFile(localSrc: File, dstPath: String): Boolean {
+        if (!isRootActive() || !localSrc.exists()) return false
+        val cmd = "cp -f ${quote(localSrc.absolutePath)} ${quote(dstPath)} && chmod 644 ${quote(dstPath)}"
+        return runSuCommand(cmd, timeoutMs = 15000) != null
+    }
+
+    fun copyAsRoot(srcPath: String, dstPath: String): Boolean {
+        if (!isRootActive()) return false
+        return runSuCommand("cp -rf ${quote(srcPath)} ${quote(dstPath)}", timeoutMs = 30000) != null
+    }
+
+    fun moveAsRoot(srcPath: String, dstPath: String): Boolean {
+        if (!isRootActive()) return false
+        return runSuCommand("mv -f ${quote(srcPath)} ${quote(dstPath)}", timeoutMs = 20000) != null
+    }
+
+    fun deleteAsRoot(path: String): Boolean {
+        if (!isRootActive()) return false
+        return runSuCommand("rm -rf ${quote(path)}", timeoutMs = 15000) != null
+    }
+
+    fun mkdirAsRoot(path: String): Boolean {
+        if (!isRootActive()) return false
+        return runSuCommand("mkdir -p ${quote(path)}", timeoutMs = 5000) != null
+    }
+
+    fun createFileAsRoot(path: String): Boolean {
+        if (!isRootActive()) return false
+        return runSuCommand("touch ${quote(path)}", timeoutMs = 5000) != null
+    }
+
+    fun renameAsRoot(oldPath: String, newPath: String): Boolean {
+        if (!isRootActive()) return false
+        return runSuCommand("mv ${quote(oldPath)} ${quote(newPath)}", timeoutMs = 5000) != null
     }
 
     private fun quote(s: String): String = "'${s.replace("'", "'\\''")}'"
