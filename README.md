@@ -13,6 +13,8 @@
   <img src="https://img.shields.io/badge/status-beta-F57C00" alt="Beta">
 </p>
 
+<p align="center"><a href="https://cryndal.pages.dev/">All Cryndal apps, in one place: cryndal.pages.dev</a></p>
+
 Cryndal Files does the everyday things: browse storage, move files around,
 unzip an archive, find something you saved last week. It also copies files
 between two phones with no router, no internet and no account: Wi-Fi Direct,
