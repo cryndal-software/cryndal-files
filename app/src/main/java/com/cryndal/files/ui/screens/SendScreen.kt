@@ -7,12 +7,14 @@
  */
 package com.cryndal.files.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.net.wifi.p2p.WifiP2pDevice
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +45,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +98,19 @@ fun SendScreen(
     var confirmLanDevice by remember { mutableStateOf<DiscoveredDevice?>(null) }
     var showManualIpDialog by remember { mutableStateOf(false) }
 
+    val keepScreenOn = st.sending || st.browserRunning
+    DisposableEffect(ctx, keepScreenOn) {
+        val window = (ctx as? Activity)?.window
+        if (keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -115,7 +131,7 @@ fun SendScreen(
 
     LaunchedEffect(pickedPathsResult) {
         if (pickedPathsResult != null) {
-            viewModel.addPaths(pickedPathsResult)
+            viewModel.syncPaths(pickedPathsResult)
             onClearPickedResult()
         }
     }
@@ -262,7 +278,7 @@ fun SendScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             PillButton(
-                                label = "Scan again",
+                                label = if (st.scanning) "Scanning…" else "Scan again",
                                 color = c.teal,
                                 onClick = { viewModel.startLanScan() },
                                 modifier = Modifier.testTag("btn_scan_lan")
@@ -291,12 +307,20 @@ fun SendScreen(
                                 }
                             )
                         }
-                        GhostActionButton(
-                            label = "Enter IP manually",
-                            color = c.blue,
-                            onClick = { showManualIpDialog = true },
-                            modifier = Modifier.testTag("btn_manual_ip_lan_list")
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GhostActionButton(
+                                label = "Scan again",
+                                color = c.teal,
+                                onClick = { viewModel.startLanScan() },
+                                modifier = Modifier.testTag("btn_rescan_lan")
+                            )
+                            GhostActionButton(
+                                label = "Enter IP manually",
+                                color = c.blue,
+                                onClick = { showManualIpDialog = true },
+                                modifier = Modifier.testTag("btn_manual_ip_lan_list")
+                            )
+                        }
                     }
                 }
 
@@ -320,7 +344,7 @@ fun SendScreen(
                             text = if (!serverReady) {
                                 "PC Browser server is OFF. Tap \"Start server\" below."
                             } else {
-                                "Open this address in the PC browser, then click a file"
+                                "Open this address in the PC or other phone's browser, then tap a file"
                             },
                             fontSize = 13.sp,
                             color = c.textSecondary
@@ -333,6 +357,15 @@ fun SendScreen(
                             fontWeight = FontWeight.Bold,
                             color = c.teal
                         )
+                        if (serverReady && st.alternateUrls.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Also: ${st.alternateUrls.joinToString("  /  ")}",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = c.textSecondary
+                            )
+                        }
                         Spacer(Modifier.height(12.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

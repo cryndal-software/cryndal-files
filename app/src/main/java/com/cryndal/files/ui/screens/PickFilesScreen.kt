@@ -13,7 +13,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +51,8 @@ import com.cryndal.files.ui.components.CryndalTopBar
 import com.cryndal.files.ui.components.FileThumbnail
 import com.cryndal.files.ui.components.PillButton
 import com.cryndal.files.ui.theme.LocalCryndalColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -73,10 +74,12 @@ fun PickFilesScreen(
     }
 
     LaunchedEffect(currentDir) {
-        val kids = currentDir.listFiles()?.toList() ?: emptyList()
-        entries = kids.sortedWith { a, b ->
-            if (a.isDirectory != b.isDirectory) if (a.isDirectory) -1 else 1
-            else a.name.compareTo(b.name, ignoreCase = true)
+        entries = withContext(Dispatchers.IO) {
+            val kids = currentDir.listFiles()?.toList() ?: emptyList()
+            kids.sortedWith { a, b ->
+                if (a.isDirectory != b.isDirectory) if (a.isDirectory) -1 else 1
+                else a.name.compareTo(b.name, ignoreCase = true)
+            }
         }
     }
 

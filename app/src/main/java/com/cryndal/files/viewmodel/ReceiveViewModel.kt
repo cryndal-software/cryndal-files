@@ -10,15 +10,18 @@ package com.cryndal.files.viewmodel
 import android.app.Application
 import android.net.wifi.p2p.WifiP2pDevice
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.cryndal.files.data.FileUtils
 import com.cryndal.files.transfer.NetHelper
 import com.cryndal.files.transfer.ReceiveServer
+import com.cryndal.files.transfer.ReceivedItem
 import com.cryndal.files.transfer.WifiDirectManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.io.File
+import kotlinx.coroutines.launch
 
 data class ReceiveUiState(
     val deviceName: String = "Phone",
@@ -26,7 +29,7 @@ data class ReceiveUiState(
     val statusText: String = "",
     val noWifi: Boolean = false,
     val progressText: String = "",
-    val receivedFiles: List<File> = emptyList(),
+    val receivedFiles: List<ReceivedItem> = emptyList(),
     val port: Int = -1,
     val requestPermissionNonce: Int = 0,
     val toastMessage: String? = null
@@ -39,7 +42,7 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val ctx get() = getApplication<Application>()
-    private val server = ReceiveServer()
+    private val server = ReceiveServer(ctx)
     private val direct = WifiDirectManager(ctx)
 
     private val _state = MutableStateFlow(
@@ -63,6 +66,18 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
                         noWifi = false
                     )
                 }
+                viewModelScope.launch {
+                    delay(1500)
+                    val cur = _state.value
+                    if (cur.port > 0) {
+                        _state.update {
+                            it.copy(
+                                statusText = "$connected\n${ipPortLine(NetHelper.localIp(), cur.port)}",
+                                noWifi = false
+                            )
+                        }
+                    }
+                }
             }
 
             override fun onState(text: String) {
@@ -76,20 +91,21 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onProgress(name: String, done: Long, total: Long) {
-                val pct = if (total > 0) ((done * 100) / total).toInt() else 0
-                _state.update {
-                    it.copy(
-                        progressText = "$name  $pct%  (${FileUtils.formatSize(done)} / ${FileUtils.formatSize(total)})"
-                    )
+                val line = if (total > 0) {
+                    val pct = ((done * 100) / total).toInt().coerceIn(0, 100)
+                    "$name  $pct%  (${FileUtils.formatSize(done)} / ${FileUtils.formatSize(total)})"
+                } else {
+                    "$name  (${FileUtils.formatSize(done)})"
                 }
+                _state.update { it.copy(progressText = line) }
             }
 
-            override fun onSaved(file: File) {
+            override fun onSaved(item: ReceivedItem) {
                 _state.update {
                     it.copy(
-                        receivedFiles = listOf(file) + it.receivedFiles,
+                        receivedFiles = listOf(item) + it.receivedFiles,
                         progressText = "",
-                        toastMessage = "Saved: ${file.name}"
+                        toastMessage = "Saved: ${item.name}"
                     )
                 }
             }
@@ -137,8 +153,12 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
         if (ip == null) {
             _state.update {
                 it.copy(
-                    noWifi = true,
-                    statusText = "No Wi-Fi. Turn on Wi-Fi or hotspot, then open this screen again. Tap here for network settings."
+                    noWifi = overridePrefix == null,
+                    statusText = if (overridePrefix != null) {
+                        overridePrefix
+                    } else {
+                        "No Wi-Fi. Turn on Wi-Fi or hotspot, or connect via Wi-Fi Direct. Tap here for network settings."
+                    }
                 )
             }
             return

@@ -52,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cryndal.files.R
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.transfer.ReceivedItem
 import com.cryndal.files.transfer.WifiDirectManager
 import com.cryndal.files.ui.components.CryndalTopBar
 import com.cryndal.files.ui.components.GhostActionButton
@@ -59,7 +60,6 @@ import com.cryndal.files.ui.components.PulseRadar
 import com.cryndal.files.ui.components.TextPromptDialog
 import com.cryndal.files.ui.theme.LocalCryndalColors
 import com.cryndal.files.viewmodel.ReceiveViewModel
-import java.io.File
 
 @Composable
 fun ReceiveScreen(
@@ -98,11 +98,15 @@ fun ReceiveScreen(
         }
     }
 
-    fun openFile(f: File) {
+    fun openItem(item: ReceivedItem) {
         try {
-            val uri = FileProviderLite.uriFor(ctx, f)
+            val uri = item.contentUri ?: item.file?.let { FileProviderLite.uriFor(ctx, it) }
+            if (uri == null) {
+                viewModel.showToast("File not found")
+                return
+            }
             val i = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, FileUtils.mime(f))
+                setDataAndType(uri, item.mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             ctx.startActivity(Intent.createChooser(i, "Open"))
@@ -226,7 +230,7 @@ fun ReceiveScreen(
                     modifier = Modifier.padding(start = 6.dp, top = 4.dp)
                 )
             } else {
-                st.receivedFiles.forEach { f ->
+                st.receivedFiles.forEach { item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -238,7 +242,7 @@ fun ReceiveScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = f.name,
+                                text = item.name,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = c.textPrimary,
@@ -246,7 +250,7 @@ fun ReceiveScreen(
                                 overflow = TextOverflow.MiddleEllipsis
                             )
                             Text(
-                                text = "${FileUtils.formatSize(f.length())}  •  Download/CryndalShare",
+                                text = "${FileUtils.formatSize(item.size)}  •  Download/CryndalShare",
                                 fontSize = 11.sp,
                                 color = c.textSecondary
                             )
@@ -254,8 +258,8 @@ fun ReceiveScreen(
                         GhostActionButton(
                             label = "Open",
                             color = c.teal,
-                            onClick = { openFile(f) },
-                            modifier = Modifier.testTag("open_received_${f.name}")
+                            onClick = { openItem(item) },
+                            modifier = Modifier.testTag("open_received_${item.name}")
                         )
                     }
                 }

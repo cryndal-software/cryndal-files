@@ -9,6 +9,7 @@ package com.cryndal.files.transfer
 
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 
 data class DiscoveredDevice(
     val name: String,
@@ -16,48 +17,79 @@ data class DiscoveredDevice(
     val port: Int
 )
 
-/** Finds phones that have the Receive screen open via UDP broadcast. */
+/**
+ * Finds phones that have the Receive screen open via UDP broadcast (sent both on
+ * the default wildcard socket and bound to each local Wi-Fi/P2P interface) plus
+ * optional unicast hints (e.g. Wi-Fi Direct group owner IP or ARP neighbors).
+ */
 object Discover {
-    fun find(timeoutMs: Int): List<DiscoveredDevice> {
+    fun find(timeoutMs: Int, extraHosts: List<String> = emptyList()): List<DiscoveredDevice> {
         val found = LinkedHashMap<String, DiscoveredDevice>()
-        var socket: DatagramSocket? = null
+        val sockets = ArrayList<DatagramSocket>()
         try {
-            socket = DatagramSocket().apply {
+            val wildcard = DatagramSocket().apply {
                 broadcast = true
-                soTimeout = 300
+                soTimeout = 250
             }
+            sockets.add(wildcard)
+
+            for (localIp in NetHelper.localIps()) {
+                try {
+                    val s = DatagramSocket(0, InetAddress.getByName(localIp)).apply {
+                        broadcast = true
+                        soTimeout = 200
+                    }
+                    sockets.add(s)
+                } catch (_: Exception) {}
+            }
+
             val msg = "CRYNDAL_FIND".toByteArray(Charsets.UTF_8)
-            val addrs = NetHelper.broadcastAddresses()
+            val targets = ArrayList<InetAddress>(NetHelper.broadcastAddresses())
+            for (h in extraHosts) {
+                try {
+                    val a = InetAddress.getByName(h)
+                    if (a !in targets) targets.add(a)
+                } catch (_: Exception) {}
+            }
+
             val deadline = System.currentTimeMillis() + timeoutMs
             var round = 0
             while (System.currentTimeMillis() < deadline) {
-                for (addr in addrs) {
-                    try {
-                        socket.send(DatagramPacket(msg, msg.size, addr, NetHelper.DISCOVERY_PORT))
-                    } catch (_: Exception) {}
+                for (sock in sockets) {
+                    for (addr in targets) {
+                        try {
+                            sock.send(DatagramPacket(msg, msg.size, addr, NetHelper.DISCOVERY_PORT))
+                        } catch (_: Exception) {}
+                    }
                 }
                 round++
-                val nextRound = System.currentTimeMillis() + 900
+                val nextRound = System.currentTimeMillis() + 700
                 while (System.currentTimeMillis() < nextRound && System.currentTimeMillis() < deadline) {
-                    val p = DatagramPacket(ByteArray(512), 512)
-                    try {
-                        socket.receive(p)
-                    } catch (_: Exception) {
-                        continue
+                    for (sock in sockets) {
+                        val p = DatagramPacket(ByteArray(512), 512)
+                        try {
+                            sock.receive(p)
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        val text = String(p.data, 0, p.length, Charsets.UTF_8)
+                        if (!text.startsWith("CRYNDAL_HERE|")) continue
+                        val parts = text.split("|", limit = 3)
+                        if (parts.size < 3) continue
+                        val port = parts[2].trim().toIntOrNull() ?: continue
+                        val ip = p.address?.hostAddress ?: continue
+                        found[ip] = DiscoveredDevice(NetHelper.clean(parts[1]), ip, port)
                     }
-                    val text = String(p.data, 0, p.length, Charsets.UTF_8)
-                    if (!text.startsWith("CRYNDAL_HERE|")) continue
-                    val parts = text.split("|", limit = 3)
-                    if (parts.size < 3) continue
-                    val port = parts[2].trim().toIntOrNull() ?: continue
-                    val ip = p.address?.hostAddress ?: continue
-                    found[ip] = DiscoveredDevice(NetHelper.clean(parts[1]), ip, port)
+                    if (found.isNotEmpty() && extraHosts.isNotEmpty()) break
                 }
-                if (round > 3) break
+                if (found.isNotEmpty() && extraHosts.isNotEmpty()) break
+                if (round > 4) break
             }
         } catch (_: Exception) {
         } finally {
-            try { socket?.close() } catch (_: Exception) {}
+            for (sock in sockets) {
+                try { sock.close() } catch (_: Exception) {}
+            }
         }
         return ArrayList(found.values)
     }

@@ -15,9 +15,12 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -39,11 +42,27 @@ class ShareServer {
         val size: Long
     )
 
-    private val items = ArrayList<Item>()
+    private val items = CopyOnWriteArrayList<Item>()
     private var server: ServerSocket? = null
     @Volatile
     private var running = false
     var listener: Listener? = null
+
+    fun setFiles(files: List<File>) {
+        val next = ArrayList<Item>()
+        for (f in files) {
+            if (!f.exists()) continue
+            val dup = next.any { (it.file ?: it.dir)?.absolutePath == f.absolutePath }
+            if (dup) continue
+            if (f.isDirectory) {
+                next.add(Item("${f.name}.zip", null, f, -1L))
+            } else {
+                next.add(Item(f.name, f, null, f.length()))
+            }
+        }
+        items.clear()
+        items.addAll(next)
+    }
 
     fun add(f: File?) {
         if (f == null || !f.exists()) return
@@ -63,18 +82,23 @@ class ShareServer {
     @Throws(IOException::class)
     fun start(): Int {
         var last: IOException? = null
-        server = try {
-            ServerSocket(0, 50, InetAddress.getByName("0.0.0.0"))
+        val srv = try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), 0), 50)
+            }
         } catch (e: IOException) {
             last = e
             try {
-                ServerSocket(0)
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(0), 50)
+                }
             } catch (e2: IOException) {
                 throw last ?: e2
             }
         }
-        val srv = server!!
-        srv.reuseAddress = true
+        server = srv
         running = true
         Thread({ acceptLoop() }, "ShareServer-accept").apply {
             isDaemon = true
@@ -95,7 +119,6 @@ class ShareServer {
         while (running) {
             try {
                 val s = server?.accept() ?: break
-                log("ShareServer accepted connection from ${s.inetAddress.hostAddress}")
                 Thread({ handle(s) }, "ShareServer-client").apply {
                     isDaemon = true
                     start()
@@ -121,18 +144,21 @@ class ShareServer {
                 }
             }
             val parts = requestLine.split(" ")
-            val path = if (parts.size >= 2) parts[1] else "/"
+            val method = parts.getOrNull(0)?.uppercase(Locale.US) ?: "GET"
+            val rawPath = parts.getOrNull(1) ?: "/"
+            val path = rawPath.substringBefore('?')
 
             when {
-                path == "/" || path.startsWith("/?") -> {
-                    sendIndex(s)
-                    log("browser GET / from ${s.inetAddress.hostAddress}")
+                path == "/" || path.isEmpty() -> {
+                    sendIndex(s, headOnly = method == "HEAD")
+                    if (method != "HEAD") log("Browser opened from ${s.inetAddress.hostAddress}")
                 }
                 path == "/info" -> {
-                    write(s, "text/plain; charset=utf-8", "CRYNDAL|ShareServer".toByteArray(Charsets.UTF_8))
+                    writeText(s, "text/plain; charset=utf-8", "CRYNDAL|ShareServer", headOnly = method == "HEAD")
                 }
                 path.startsWith("/f/") -> {
-                    sendItem(s, path.substring(3).trim().toIntOrNull() ?: -1, rangeHeader)
+                    val idx = path.removePrefix("/f/").trim('/').trim().toIntOrNull() ?: -1
+                    sendItem(s, idx, rangeHeader, headOnly = method == "HEAD")
                 }
                 path == "/favicon.ico" -> {
                     val out = s.getOutputStream()
@@ -142,13 +168,14 @@ class ShareServer {
                 else -> send404(s)
             }
         } catch (e: Exception) {
-            log("browser error: $e")
+            log("Browser error: ${e.message ?: e}")
         } finally {
             try { s.close() } catch (_: Exception) {}
         }
     }
 
-    private fun sendIndex(s: Socket) {
+    private fun sendIndex(s: Socket, headOnly: Boolean) {
+        val snapshot = items.toList()
         val sb = StringBuilder()
         sb.append("<!doctype html><html><head><meta charset=utf-8>")
             .append("<meta name=viewport content='width=device-width,initial-scale=1'>")
@@ -163,55 +190,64 @@ class ShareServer {
             .append(".hint{color:#9aa4b2;font-size:12px;padding:0 20px 18px;}")
             .append("</style></head><body>")
             .append("<header><h1>Cryndal Files</h1><div class=sub>Offline share - click a file to download</div></header><ul>")
-        items.forEachIndexed { idx, it ->
+        snapshot.forEachIndexed { idx, it ->
             val sz = if (it.size >= 0) FileUtils.formatSize(it.size) else "folder"
             sb.append("<li><a class=card href='/f/").append(idx)
                 .append("'><span class=nm>").append(escape(it.name))
                 .append("</span><span class=sz>").append(sz).append("</span></a></li>")
         }
-        if (items.isEmpty()) sb.append("<li><div class=sub>Nothing is shared yet.</div></li>")
+        if (snapshot.isEmpty()) sb.append("<li><div class=sub>Nothing is shared yet.</div></li>")
         sb.append("</ul><div class=hint>Keep the phone screen open while downloading.</div>")
             .append("</body></html>")
-        write(s, "text/html; charset=utf-8", sb.toString().toByteArray(Charsets.UTF_8))
+        writeText(s, "text/html; charset=utf-8", sb.toString(), headOnly)
     }
 
-    private fun write(s: Socket, type: String, body: ByteArray) {
+    private fun writeText(s: Socket, type: String, text: String, headOnly: Boolean = false) {
+        val body = text.toByteArray(Charsets.UTF_8)
         val out = BufferedOutputStream(s.getOutputStream())
         val headers = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\n" +
             "Content-Length: ${body.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         out.write(headers.toByteArray(Charsets.UTF_8))
-        out.write(body)
+        if (!headOnly) out.write(body)
         out.flush()
     }
 
-    private fun sendItem(s: Socket, idx: Int, range: String?) {
-        if (idx < 0 || idx >= items.size) {
+    private fun sendItem(s: Socket, idx: Int, range: String?, headOnly: Boolean) {
+        val snapshot = items.toList()
+        if (idx < 0 || idx >= snapshot.size) {
             send404(s)
             return
         }
-        val it = items[idx]
+        val it = snapshot[idx]
         val raw = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
         if (it.file != null) {
             val f = it.file
+            if (!f.exists() || !f.canRead()) {
+                sendError(s, 403, "Cannot read file (check All files access permission)")
+                log("Cannot read ${f.name} - check storage permission")
+                return
+            }
             val length = f.length()
             var start = 0L
             var end = (length - 1).coerceAtLeast(0L)
             var partial = false
             if (range != null && range.startsWith("bytes=") && length > 0) {
                 try {
-                    val r = range.substring(6)
+                    val r = range.substring(6).substringBefore(',')
                     val dash = r.indexOf('-')
-                    val a = r.substring(0, dash).trim()
-                    val b = r.substring(dash + 1).trim()
-                    if (a.isNotEmpty()) start = a.toLong()
-                    if (b.isNotEmpty()) end = b.toLong()
-                    if (end >= length) end = length - 1
-                    if (start < 0) start = 0
-                    if (start > end) {
-                        start = 0
-                        end = length - 1
-                    } else {
-                        partial = true
+                    if (dash >= 0) {
+                        val a = r.substring(0, dash).trim()
+                        val b = r.substring(dash + 1).trim()
+                        if (a.isNotEmpty()) start = a.toLong()
+                        if (b.isNotEmpty()) end = b.toLong()
+                        if (end >= length) end = length - 1
+                        if (start < 0) start = 0
+                        if (start > end) {
+                            start = 0
+                            end = length - 1
+                        } else {
+                            partial = true
+                        }
                     }
                 } catch (_: Exception) {
                     start = 0
@@ -220,50 +256,93 @@ class ShareServer {
                 }
             }
             val len = if (length == 0L) 0L else end - start + 1
-            val h = StringBuilder()
-            h.append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
-            h.append("Content-Type: ").append(FileUtils.mime(f)).append("\r\n")
-            h.append("Content-Length: ").append(len).append("\r\n")
-            h.append("Accept-Ranges: bytes\r\n")
-            if (partial) {
-                h.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(length).append("\r\n")
+            val rawMime = FileUtils.mime(f)
+            val contentType = if (rawMime == "*/*" || rawMime.isBlank()) "application/octet-stream" else rawMime
+            val encodedName = try {
+                URLEncoder.encode(it.name, "UTF-8").replace("+", "%20")
+            } catch (_: Exception) {
+                sanitize(it.name)
             }
-            h.append("Content-Disposition: attachment; filename=\"").append(sanitize(it.name)).append("\"\r\nConnection: close\r\n\r\n")
-            raw.write(h.toString().toByteArray(Charsets.UTF_8))
 
-            if (len > 0) {
-                FileInputStream(f).use { fis ->
+            val fis = try {
+                FileInputStream(f)
+            } catch (e: Exception) {
+                sendError(s, 500, "Cannot open file: ${e.message}")
+                log("Failed to open ${f.name}: ${e.message}")
+                return
+            }
+
+            try {
+                val h = StringBuilder()
+                h.append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+                h.append("Content-Type: ").append(contentType).append("\r\n")
+                h.append("Content-Length: ").append(len).append("\r\n")
+                h.append("Accept-Ranges: bytes\r\n")
+                h.append("Cache-Control: no-store\r\n")
+                if (partial) {
+                    h.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(length).append("\r\n")
+                }
+                h.append("Content-Disposition: attachment; filename=\"").append(sanitize(it.name))
+                    .append("\"; filename*=UTF-8''").append(encodedName).append("\r\n")
+                h.append("Connection: close\r\n\r\n")
+                raw.write(h.toString().toByteArray(Charsets.UTF_8))
+
+                if (!headOnly && len > 0) {
                     var skip = start
                     while (skip > 0) {
                         val n = fis.skip(skip)
-                        if (n <= 0) break
-                        skip -= n
+                        if (n <= 0) {
+                            if (fis.read() == -1) break
+                            skip--
+                        } else {
+                            skip -= n
+                        }
                     }
                     val buf = ByteArray(64 * 1024)
                     var remaining = len
                     var done = 0L
+                    var lastPost = 0L
                     while (remaining > 0) {
                         val n = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
                         if (n <= 0) break
                         raw.write(buf, 0, n)
                         remaining -= n
                         done += n
-                        listener?.onProgress(it.name, done, len)
+                        val now = System.currentTimeMillis()
+                        if (now - lastPost > 150 || remaining == 0L) {
+                            lastPost = now
+                            listener?.onProgress(it.name, done, len)
+                        }
                     }
                 }
+                raw.flush()
+                if (!headOnly) log("Sent ${it.name} (${FileUtils.formatSize(len)})")
+            } finally {
+                try { fis.close() } catch (_: Exception) {}
             }
-            raw.flush()
-            log("downloaded ${it.name} (${FileUtils.formatSize(len)})")
         } else if (it.dir != null) {
+            if (!it.dir.exists() || !it.dir.canRead()) {
+                sendError(s, 403, "Cannot read folder (check All files access permission)")
+                return
+            }
+            val encodedName = try {
+                URLEncoder.encode(it.name, "UTF-8").replace("+", "%20")
+            } catch (_: Exception) {
+                sanitize(it.name)
+            }
             val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n" +
-                "Content-Disposition: attachment; filename=\"${sanitize(it.name)}\"\r\nConnection: close\r\n\r\n"
+                "Cache-Control: no-store\r\n" +
+                "Content-Disposition: attachment; filename=\"${sanitize(it.name)}\"; filename*=UTF-8''$encodedName\r\n" +
+                "Connection: close\r\n\r\n"
             raw.write(hdr.toByteArray(Charsets.UTF_8))
-            ZipOutputStream(raw).use { zos ->
-                addDir(it.dir, it.dir.name, zos)
-                zos.finish()
+            if (!headOnly) {
+                ZipOutputStream(raw).use { zos ->
+                    addDir(it.dir, it.dir.name, zos)
+                    zos.finish()
+                }
+                log("Sent folder ${it.name}")
             }
             raw.flush()
-            log("downloaded folder ${it.name}")
         }
     }
 
@@ -273,7 +352,7 @@ class ShareServer {
             val entry = "$base/${c.name}"
             if (c.isDirectory) {
                 addDir(c, entry, zos)
-            } else {
+            } else if (c.canRead()) {
                 zos.putNextEntry(ZipEntry(entry))
                 FileInputStream(c).use { input ->
                     val buf = ByteArray(64 * 1024)
@@ -288,10 +367,20 @@ class ShareServer {
         }
     }
 
-    private fun send404(s: Socket) {
-        val body = "Not found".toByteArray(Charsets.UTF_8)
+    private fun send404(s: Socket) = sendError(s, 404, "Not found")
+
+    private fun sendError(s: Socket, code: Int, message: String) {
+        val body = message.toByteArray(Charsets.UTF_8)
         val out = s.getOutputStream()
-        out.write("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+        val reason = when (code) {
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            else -> "Error"
+        }
+        out.write(
+            "HTTP/1.1 $code $reason\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                .toByteArray(Charsets.UTF_8)
+        )
         out.write(body)
         out.flush()
     }

@@ -30,13 +30,25 @@ object FileUtils {
     private val imageExts = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
     private val videoExts = setOf("mp4", "mkv", "3gp", "webm", "avi", "mov", "flv", "m4v")
     private val audioExts = setOf("mp3", "wav", "aac", "ogg", "m4a", "flac", "opus", "amr")
-    private val archiveExts = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz")
+    private val archiveExts = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz2", "txz", "jar")
     private val apkExts = setOf("apk", "xapk", "apks", "aab")
-    private val textExts = setOf("txt", "md", "log", "csv", "rtf", "epub", "ini", "properties")
+    private val textExts = setOf(
+        "txt", "md", "markdown", "log", "csv", "tsv", "rtf", "epub", "ini", "properties",
+        "text", "readme", "license", "changelog"
+    )
     private val codeExts = setOf(
-        "java", "js", "ts", "py", "c", "cpp", "h", "kt", "sh", "php", "rb", "go",
-        "rs", "sql", "yml", "yaml", "gradle", "vue", "svelte", "css", "json", "xml",
-        "html", "htm"
+        "java", "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "pyw", "c", "cpp", "cc", "cxx",
+        "h", "hpp", "hh", "cs", "kt", "kts", "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1",
+        "php", "rb", "go", "rs", "swift", "dart", "scala", "groovy", "lua", "r", "pl", "pm",
+        "sql", "yml", "yaml", "toml", "conf", "cfg", "env", "gradle", "pro", "proguard", "mk",
+        "cmake", "vue", "svelte", "astro", "css", "scss", "sass", "less", "json", "jsonc",
+        "json5", "xml", "xsl", "xsd", "svg", "html", "htm", "xhtml", "graphql", "gql", "proto",
+        "asm", "s", "ini", "properties"
+    )
+    private val codeFileNames = setOf(
+        "makefile", "dockerfile", "readme", "license", "notice", "changelog",
+        ".gitignore", ".gitattributes", ".env", ".editorconfig", "gradlew",
+        "cmakelists.txt", "proguard-rules.pro", "build.gradle", "settings.gradle"
     )
     private val docExts = setOf("txt", "doc", "docx", "md", "csv", "log", "rtf", "xls", "xlsx", "ppt", "pptx", "epub")
 
@@ -69,19 +81,61 @@ object FileUtils {
 
     fun isTextFile(file: File): Boolean = !file.isDirectory && ext(file) in textExts
 
-    fun isCodeFile(file: File): Boolean = !file.isDirectory && ext(file) in codeExts
+    fun isCodeFile(file: File): Boolean {
+        if (file.isDirectory) return false
+        val lower = file.name.lowercase(Locale.US)
+        return ext(file) in codeExts || lower in codeFileNames ||
+            (lower.startsWith(".") && ext(file).isEmpty() && lower.length > 1)
+    }
 
-    fun isTextExt(ext: String): Boolean = ext in textExts
+    fun isTextExt(ext: String): Boolean = ext.lowercase(Locale.US) in textExts
 
-    fun isCodeExt(ext: String): Boolean = ext in codeExts
+    fun isCodeExt(ext: String): Boolean = ext.lowercase(Locale.US) in codeExts
+
+    fun isCodeOrTextName(name: String): Boolean {
+        val e = ext(name)
+        val lower = name.lowercase(Locale.US)
+        return isCodeExt(e) || isTextExt(e) || lower in codeFileNames
+    }
+
+    fun isApk(file: File): Boolean = !file.isDirectory && ext(file) == "apk"
+
+    fun isApkName(name: String): Boolean = ext(name) == "apk"
 
     fun isZip(file: File): Boolean = !file.isDirectory && ext(file) == "zip"
+
+    fun isSupportedArchive(file: File): Boolean = !file.isDirectory && isSupportedArchiveName(file.name)
+
+    fun isSupportedArchiveName(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        if (lower.endsWith(".tar.gz") || lower.endsWith(".tar.bz2") || lower.endsWith(".tar.xz")) {
+            return true
+        }
+        return ext(lower) in archiveExts
+    }
+
+    fun archiveBaseName(name: String): String {
+        val lower = name.lowercase(Locale.US)
+        val compoundSuffixes = listOf(".tar.gz", ".tar.bz2", ".tar.xz")
+        for (sfx in compoundSuffixes) {
+            if (lower.endsWith(sfx)) return name.dropLast(sfx.length).ifEmpty { "${name}_extracted" }
+        }
+        val dot = name.lastIndexOf('.')
+        return if (dot > 0) name.substring(0, dot) else "${name}_extracted"
+    }
 
     fun mime(file: File): String {
         if (file.isDirectory) return "resource/folder"
         val e = ext(file)
         if (e == "apk") return "application/vnd.android.package-archive"
         if (e == "zip") return "application/zip"
+        if (e == "7z") return "application/x-7z-compressed"
+        if (e == "rar") return "application/vnd.rar"
+        if (e == "tar") return "application/x-tar"
+        if (e == "gz" || e == "tgz") return "application/gzip"
+        if (e == "bz2" || e == "tbz2") return "application/x-bzip2"
+        if (e == "xz" || e == "txz") return "application/x-xz"
+        if (e in codeExts || e in textExts) return "text/plain"
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(e) ?: "*/*"
     }
 
@@ -99,9 +153,9 @@ object FileUtils {
             e in videoExts -> R.drawable.ic_video
             e in audioExts -> R.drawable.ic_audio
             e == "pdf" -> R.drawable.ic_pdf
-            e in archiveExts -> R.drawable.ic_zip
+            e in archiveExts || isSupportedArchiveName(name) -> R.drawable.ic_zip
             e in apkExts -> R.drawable.ic_apk
-            e in codeExts -> R.drawable.ic_code
+            e in codeExts || name.lowercase(Locale.US) in codeFileNames -> R.drawable.ic_code
             e in docExts -> R.drawable.ic_doc
             else -> R.drawable.ic_file
         }

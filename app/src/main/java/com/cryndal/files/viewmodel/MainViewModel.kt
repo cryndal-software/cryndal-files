@@ -18,13 +18,17 @@ import android.os.Environment
 import android.os.StatFs
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.cryndal.files.data.ArchiveHelper
 import com.cryndal.files.data.Dbg
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.MountInfo
+import com.cryndal.files.data.PrivilegedEntry
+import com.cryndal.files.data.PrivilegedFs
 import com.cryndal.files.data.RootHelper
 import com.cryndal.files.data.UpdateChecker
 import com.cryndal.files.data.UpdateInfo
+import com.cryndal.files.service.FileTaskManager
+import com.cryndal.files.shizuku.ShizukuManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,9 +45,11 @@ import java.util.Locale
 
 data class HomeStats(
     val internalSub: String = "N/A",
+    val internalRatio: Float = 0f,
     val diskName: String = "disk",
     val diskPath: String? = null,
     val diskSub: String = "N/A",
+    val diskRatio: Float = 0f,
     val appSub: String = "N/A",
     val audioSub: String = "N/A",
     val docSub: String = "N/A",
@@ -59,6 +65,7 @@ data class MainUiState(
     val currentDir: File = FileUtils.defaultHomeDir(),
     val homeDir: File = FileUtils.defaultHomeDir(),
     val entries: List<File> = emptyList(),
+    val entryMeta: Map<String, PrivilegedEntry> = emptyMap(),
     val selectedPaths: Set<String> = emptySet(),
     val selectionMode: Boolean = false,
     val searchMode: Boolean = false,
@@ -77,6 +84,12 @@ data class MainUiState(
     val bookmarks: List<String> = emptyList(),
     val homeStats: HomeStats = HomeStats(),
     val hasAccess: Boolean = true,
+    val rootEnabled: Boolean = true,
+    val rootAvailable: Boolean = false,
+    val suVariant: String? = null,
+    val mountInfo: MountInfo? = null,
+    val privilegedAccessHint: String? = null, // non-null when Android/data or / needs Root/Shizuku
+    val showRootManagerDialog: Boolean = false,
     val busyMessage: String? = null,
     val updateProgress: Int? = null,
     val pendingUpdate: UpdateInfo? = null,
@@ -107,7 +120,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             themeMode = prefs.getInt("theme", 0),
             hideRoot = rootPrefs.getBoolean("hide_root", false),
             bookmarks = loadBookmarks(),
-            hasAccess = checkAccess()
+            hasAccess = checkAccess(),
+            rootEnabled = RootHelper.isRootEnabled()
         )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
@@ -116,9 +130,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         Dbg.init(ctx)
+        RootHelper.init(ctx)
+        ShizukuManager.init(ctx)
         Dbg.log("MainViewModel initialized | sdk=${Build.VERSION.SDK_INT} | homeDir=$homeDir")
         if (!checkAccess()) {
             _state.update { it.copy(showStoragePermissionDialog = true) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val rootOk = RootHelper.isRootActive()
+            val suVer = if (rootOk) RootHelper.suVersion() else null
+            _state.update {
+                it.copy(
+                    rootEnabled = RootHelper.isRootEnabled(),
+                    rootAvailable = rootOk,
+                    suVariant = suVer
+                )
+            }
+        }
+        viewModelScope.launch {
+            FileTaskManager.events.collect { ev ->
+                showToast(ev.message)
+                if (ev.openDirAfter != null && ev.success) {
+                    loadDir(ev.openDirAfter)
+                } else {
+                    refreshCurrentDir()
+                }
+            }
+        }
+        viewModelScope.launch {
+            ShizukuManager.status.collect { st ->
+                val cur = _state.value
+                if (!cur.homeMode && st.serviceBound && PrivilegedFs.isAndroidDataOrObb(cur.currentDir.absolutePath)) {
+                    refreshCurrentDir()
+                }
+            }
         }
         refreshHomeStats()
         checkUpdates(manual = false)
@@ -143,6 +188,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onResumeRefresh() {
         val access = checkAccess()
+        ShizukuManager.refreshStatus()
+        if (ShizukuManager.isRunning() && ShizukuManager.hasPermission()) {
+            ShizukuManager.bindServiceIfReady()
+        }
         _state.update { it.copy(hasAccess = access) }
         if (access) {
             if (_state.value.homeMode) refreshHomeStats()
@@ -154,6 +203,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(showStoragePermissionDialog = false) }
     }
 
+    // ---------- Root Manager & Shizuku ----------
+
+    fun setShowRootManagerDialog(show: Boolean) {
+        _state.update { it.copy(showRootManagerDialog = show) }
+    }
+
+    fun toggleRootEnabled(enabled: Boolean) {
+        RootHelper.setRootEnabled(ctx, enabled)
+        _state.update { it.copy(rootEnabled = enabled) }
+        if (enabled) {
+            testRootAccess(showSuccessToast = true)
+        } else {
+            _state.update { it.copy(rootAvailable = false, suVariant = null) }
+            refreshCurrentDir()
+        }
+    }
+
+    fun testRootAccess(showSuccessToast: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = RootHelper.available(forceRefresh = true)
+            val variant = if (ok) RootHelper.suVersion() else null
+            val active = RootHelper.isRootEnabled() && ok
+            val mount = if (!_state.value.homeMode) {
+                RootHelper.getMountInfo(_state.value.currentDir.absolutePath)
+            } else null
+            _state.update {
+                it.copy(
+                    rootAvailable = active,
+                    suVariant = variant,
+                    mountInfo = mount
+                )
+            }
+            if (showSuccessToast) {
+                showToast(
+                    when {
+                        active -> "Root access granted (${variant ?: "su"})"
+                        ok -> "Root binary present (Root mode disabled)"
+                        else -> "Root access not granted"
+                    }
+                )
+            }
+            refreshCurrentDir()
+        }
+    }
+
+    fun remountCurrentPartition(readWrite: Boolean) {
+        val mp = _state.value.mountInfo?.mountPoint ?: _state.value.currentDir.absolutePath
+        _state.update { it.copy(busyMessage = "Remounting $mp as ${if (readWrite) "R/W" else "R/O"}...") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val (ok, msg) = RootHelper.remount(mp, readWrite)
+            val refreshedMount = RootHelper.getMountInfo(_state.value.currentDir.absolutePath)
+            _state.update {
+                it.copy(
+                    busyMessage = null,
+                    mountInfo = refreshedMount,
+                    toastMessage = if (ok) msg else msg
+                )
+            }
+            refreshCurrentDir()
+        }
+    }
+
+    fun requestShizukuAccess() {
+        val msg = ShizukuManager.requestPermissionOrBind(ctx)
+        showToast(msg)
+    }
+
+    fun openShizukuApp() {
+        if (!ShizukuManager.openShizukuApp(ctx)) {
+            showToast("Shizuku app is not installed on this device")
+        }
+    }
+
+    fun openAndroidData() {
+        val dir = File(homeDir, "Android/data")
+        openDir(dir)
+    }
+
+    fun openAndroidObb() {
+        val dir = File(homeDir, "Android/obb")
+        openDir(dir)
+    }
+
     fun showHome() {
         _state.update {
             it.copy(
@@ -162,6 +294,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedPaths = emptySet(),
                 searchMode = false,
                 searchBannerText = "",
+                mountInfo = null,
+                privilegedAccessHint = null,
                 topTitle = "Home",
                 crumbTitle = "Home"
             )
@@ -174,15 +308,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Folder not available")
             return
         }
-        if (dir.absolutePath == "/" && !RootHelper.available()) {
-            _state.update { it.copy(showNoRootDialog = true) }
+        val path = dir.absolutePath
+        if (RootHelper.isSystemPath(path) && !RootHelper.isRootActive()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val ok = RootHelper.isRootEnabled() && RootHelper.available(forceRefresh = true)
+                val ver = if (ok) RootHelper.suVersion() else null
+                withContext(Dispatchers.Main) {
+                    if (ok) {
+                        _state.update { it.copy(rootAvailable = true, suVariant = ver) }
+                        loadDir(dir)
+                    } else if (path == "/") {
+                        _state.update { it.copy(showNoRootDialog = true) }
+                    } else {
+                        loadDir(dir)
+                    }
+                }
+            }
             return
         }
         loadDir(dir)
     }
 
     fun loadDir(dir: File) {
+        val path = dir.absolutePath
+        val metaDir = _state.value.entryMeta[path]?.isDirectory == true
+        val isPrivilegedDir = PrivilegedFs.isAndroidDataOrObb(path) || RootHelper.isSystemPath(path)
         val target = when {
+            isPrivilegedDir || metaDir -> dir
             !dir.exists() -> {
                 showToast("Folder not found")
                 homeDir
@@ -200,7 +352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 topTitle = target.name.ifEmpty { "/" },
-                crumbTitle = target.name.ifEmpty { "/" }
+                crumbTitle = target.absolutePath
             )
         }
         refreshCurrentDir()
@@ -233,27 +385,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val list = if (st.searchMode) {
-                lastSearchResults
-            } else if (st.currentDir.absolutePath == "/" && RootHelper.available()) {
-                RootHelper.listAsRoot("/")?.map { File("/", it) } ?: emptyList()
+            val curPath = st.currentDir.absolutePath
+            val mount = RootHelper.getMountInfo(curPath)
+
+            val metaMap = HashMap<String, PrivilegedEntry>()
+            val list: List<File>
+            var hint: String? = null
+
+            if (st.searchMode) {
+                list = lastSearchResults
             } else {
-                val files = st.currentDir.listFiles()
-                if (files == null) {
-                    val msg = if (checkAccess()) "This folder cannot be read"
-                    else "Storage permission needed — grant 'All files access' in Settings, then try again"
-                    withContext(Dispatchers.Main) { showToast(msg) }
-                    emptyList()
+                val privEntries = PrivilegedFs.listEntries(st.currentDir, st.showHidden)
+                if (privEntries == null) {
+                    if (PrivilegedFs.isAndroidDataOrObb(curPath)) {
+                        hint = "Android blocks direct access to Android/data & obb. Connect Shizuku or enable Root."
+                    } else if (RootHelper.isSystemPath(curPath)) {
+                        hint = "Root access needed to read system folder."
+                    } else {
+                        val msg = if (checkAccess()) "This folder cannot be read"
+                        else "Storage permission needed — grant 'All files access' in Settings"
+                        withContext(Dispatchers.Main) { showToast(msg) }
+                    }
+                    list = emptyList()
                 } else {
-                    files.filter { st.showHidden || !it.name.startsWith(".") }
+                    for (pe in privEntries) {
+                        metaMap[pe.path] = pe
+                    }
+                    list = privEntries.map { File(it.path) }
+                    if (PrivilegedFs.isAndroidDataOrObb(curPath) &&
+                        !ShizukuManager.isReady() &&
+                        !RootHelper.isRootActive() &&
+                        list.size <= 1
+                    ) {
+                        hint = "Scoped storage hides other apps' data. Connect Shizuku or Root to browse all folders."
+                    }
                 }
             }
-            val sorted = sortEntries(list, st.sortMode, st.sortAsc)
-            val folderCount = if (st.searchMode) sorted.size else countDirs(st.currentDir)
+
+            val sorted = sortEntries(list, metaMap, st.sortMode, st.sortAsc)
+            val folderCount = if (st.searchMode) {
+                sorted.size
+            } else {
+                list.count { metaMap[it.absolutePath]?.isDirectory ?: it.isDirectory }
+            }
             val sub = if (st.searchMode) "${sorted.size} results" else "$folderCount folders"
             _state.update {
                 it.copy(
                     entries = sorted,
+                    entryMeta = metaMap,
+                    mountInfo = mount,
+                    privilegedAccessHint = hint,
                     topSub = sub
                 )
             }
@@ -262,21 +443,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshHomeStats() {
         viewModelScope.launch(Dispatchers.IO) {
+            var internalRatio = 0f
             val internalSub = try {
                 val st = StatFs(homeDir.absolutePath)
-                val total = st.totalBytes
+                val total = st.totalBytes.coerceAtLeast(1L)
                 val free = st.availableBytes
+                internalRatio = ((total - free).toFloat() / total.toFloat()).coerceIn(0f, 1f)
                 "${FileUtils.formatSize(total - free)} / ${FileUtils.formatSize(total)}"
             } catch (_: Exception) {
                 "N/A"
             }
 
             val extDisk = FileUtils.findExternalDisk()
+            var diskRatio = 0f
             val diskSub = if (extDisk != null) {
                 try {
                     val ds = StatFs(extDisk.absolutePath)
-                    val t2 = ds.totalBytes
+                    val t2 = ds.totalBytes.coerceAtLeast(1L)
                     val f2 = ds.availableBytes
+                    diskRatio = ((t2 - f2).toFloat() / t2.toFloat()).coerceIn(0f, 1f)
                     "${FileUtils.formatSize(t2 - f2)} / ${FileUtils.formatSize(t2)}"
                 } catch (_: Exception) {
                     "N/A"
@@ -304,9 +489,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { st ->
                 val stats = HomeStats(
                     internalSub = internalSub,
-                    diskName = extDisk?.name ?: "disk",
+                    internalRatio = internalRatio,
+                    diskName = extDisk?.name ?: "SD / Disk",
                     diskPath = extDisk?.absolutePath,
                     diskSub = diskSub,
+                    diskRatio = diskRatio,
                     appSub = "$apps apps",
                     audioSub = fmt(audio),
                     docSub = fmt(doc),
@@ -330,7 +517,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = ArrayList<File>()
             collectRecent(homeDir, System.currentTimeMillis() - 7L * 24 * 3600 * 1000, res, 0)
             lastSearchResults = res
-            val sorted = sortEntries(res, _state.value.sortMode, _state.value.sortAsc)
+            val sorted = sortEntries(res, emptyMap(), _state.value.sortMode, _state.value.sortAsc)
             _state.update {
                 it.copy(
                     busyMessage = null,
@@ -338,6 +525,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     searchMode = true,
                     selectionMode = false,
                     selectedPaths = emptySet(),
+                    entryMeta = emptyMap(),
+                    privilegedAccessHint = null,
+                    mountInfo = null,
                     searchBannerText = "Recent — ${res.size} results",
                     topTitle = "Recent",
                     topSub = "${res.size} files",
@@ -356,7 +546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = ArrayList<File>()
             findFiles(root, query.lowercase(Locale.US), res, 0)
             lastSearchResults = res
-            val sorted = sortEntries(res, _state.value.sortMode, _state.value.sortAsc)
+            val sorted = sortEntries(res, emptyMap(), _state.value.sortMode, _state.value.sortAsc)
             _state.update {
                 it.copy(
                     busyMessage = null,
@@ -364,6 +554,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     searchMode = true,
                     selectionMode = false,
                     selectedPaths = emptySet(),
+                    entryMeta = emptyMap(),
+                    privilegedAccessHint = null,
                     searchBannerText = "\"$query\" — ${res.size} results",
                     topTitle = "Search",
                     topSub = "${res.size} results",
@@ -382,7 +574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 searchMode = false,
                 searchBannerText = "",
                 topTitle = if (st.homeMode) "Home" else st.currentDir.name.ifEmpty { "/" },
-                crumbTitle = if (st.homeMode) "Home" else st.currentDir.name.ifEmpty { "/" }
+                crumbTitle = if (st.homeMode) "Home" else st.currentDir.absolutePath
             )
         }
         refreshCurrentDir()
@@ -434,7 +626,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 clipboardCut = cut,
                 selectionMode = false,
                 selectedPaths = emptySet(),
-                toastMessage = if (cut) "Ready to move — paste now" else "Copied — paste now"
+                toastMessage = if (cut) "Ready to move — open destination & paste" else "Copied — open destination & paste"
             )
         }
     }
@@ -446,7 +638,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 clipboardCut = cut,
                 selectionMode = false,
                 selectedPaths = emptySet(),
-                toastMessage = if (cut) "Ready to move — paste now" else "Copied — paste now"
+                toastMessage = if (cut) "Ready to move — open destination & paste" else "Copied — open destination & paste"
             )
         }
     }
@@ -461,39 +653,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (srcFiles.isEmpty()) return
         val dest = if (st.homeMode) st.homeDir else st.currentDir
         val cut = st.clipboardCut
-        _state.update { it.copy(busyMessage = if (cut) "Moving..." else "Copying...") }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            var ok = 0
-            var fail = 0
-            for (s in srcFiles) {
-                try {
-                    val target = FileUtils.uniqueFile(File(dest, s.name))
-                    if (cut) {
-                        val sameDir = s.parentFile?.absolutePath == dest.absolutePath
-                        if (sameDir || !s.renameTo(target)) {
-                            FileUtils.copyRec(s, target)
-                            FileUtils.deleteRec(s)
-                        }
-                    } else {
-                        FileUtils.copyRec(s, target)
-                    }
-                    ok++
-                } catch (_: Exception) {
-                    fail++
-                }
-            }
-            val verb = if (cut) "moved" else "copied"
-            val msg = if (fail == 0) "$ok items $verb done" else "$ok succeeded, $fail failed"
-            _state.update {
-                it.copy(
-                    busyMessage = null,
-                    clipboardPaths = if (cut) emptyList() else it.clipboardPaths,
-                    toastMessage = msg
-                )
-            }
-            refreshCurrentDir()
+        if (cut) {
+            _state.update { it.copy(clipboardPaths = emptyList()) }
         }
+        FileTaskManager.startCopyOrMove(ctx, srcFiles, dest, cut)
     }
 
     fun deleteFiles(files: List<File>) {
@@ -502,7 +665,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             var fail = 0
             for (f in files) {
-                if (!FileUtils.deleteRec(f)) fail++
+                if (!PrivilegedFs.deletePath(f.absolutePath)) fail++
             }
             val msg = if (fail == 0) "Deleted" else "$fail items could not be deleted"
             _state.update {
@@ -519,70 +682,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun renameFile(file: File, newName: String) {
         if (newName.isBlank() || newName == file.name) return
-        val dst = File(file.parentFile, newName)
+        val parentPath = file.parentFile?.absolutePath ?: ""
+        val dst = File(parentPath, newName)
         if (dst.exists()) {
             showToast("An item with this name already exists")
             return
         }
-        if (file.renameTo(dst)) {
-            exitSelection()
-            refreshCurrentDir()
-            showToast("Renamed")
-        } else {
-            showToast("Could not rename")
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = PrivilegedFs.renamePath(file.absolutePath, dst.absolutePath)
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    exitSelection()
+                    refreshCurrentDir()
+                    showToast("Renamed")
+                } else {
+                    showToast("Could not rename (check R/W permission)")
+                }
+            }
         }
     }
 
     fun zipFiles(files: List<File>, zipName: String) {
         if (files.isEmpty() || zipName.isBlank()) return
-        val finalName = if (zipName.lowercase(Locale.US).endsWith(".zip")) zipName else "$zipName.zip"
+        val lower = zipName.lowercase(Locale.US)
+        val finalName = if (lower.endsWith(".zip") || lower.endsWith(".7z")) zipName else "$zipName.zip"
         val baseDir = if (_state.value.homeMode) homeDir else _state.value.currentDir
         val out = File(baseDir, finalName)
         if (out.exists()) {
             showToast("A file with this name already exists")
             return
         }
-        _state.update { it.copy(busyMessage = "Creating zip...") }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                ArchiveHelper.zipFiles(files, out)
-                _state.update {
-                    it.copy(
-                        busyMessage = null,
-                        selectionMode = false,
-                        selectedPaths = emptySet(),
-                        toastMessage = "Created: $finalName"
-                    )
-                }
-                refreshCurrentDir()
-            } catch (e: Exception) {
-                _state.update { it.copy(busyMessage = null, toastMessage = "Failed: ${e.message}") }
-            }
-        }
+        exitSelection()
+        FileTaskManager.startCompress(ctx, files, out)
     }
 
     fun extractZip(zip: File, outDir: File, openAfter: Boolean = false) {
-        _state.update { it.copy(busyMessage = "Extracting...") }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                ArchiveHelper.extractZip(zip, outDir)
-                _state.update {
-                    it.copy(
-                        busyMessage = null,
-                        selectionMode = false,
-                        selectedPaths = emptySet(),
-                        toastMessage = if (openAfter) "Extracted" else "Extracted to ${outDir.name}"
-                    )
-                }
-                if (openAfter) {
-                    loadDir(outDir)
-                } else {
-                    refreshCurrentDir()
-                }
-            } catch (e: Exception) {
-                _state.update { it.copy(busyMessage = null, toastMessage = "Failed: ${e.message}") }
-            }
-        }
+        exitSelection()
+        FileTaskManager.startExtract(ctx, zip, outDir, openAfter = openAfter)
     }
 
     fun createNewFolder(name: String) {
@@ -593,11 +729,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("An item with this name already exists")
             return
         }
-        if (d.mkdirs()) {
-            if (_state.value.homeMode) refreshHomeStats() else refreshCurrentDir()
-            showToast("Folder created")
-        } else {
-            showToast("Could not create")
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = PrivilegedFs.mkdirs(d.absolutePath)
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    if (_state.value.homeMode) refreshHomeStats() else refreshCurrentDir()
+                    showToast("Folder created")
+                } else {
+                    showToast("Could not create (check R/W permission)")
+                }
+            }
         }
     }
 
@@ -609,15 +750,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("An item with this name already exists")
             return
         }
-        try {
-            if (f.createNewFile()) {
-                if (_state.value.homeMode) refreshHomeStats() else refreshCurrentDir()
-                showToast("File created")
-            } else {
-                showToast("Could not create")
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = PrivilegedFs.createNewFile(f.absolutePath)
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    if (_state.value.homeMode) refreshHomeStats() else refreshCurrentDir()
+                    showToast("File created")
+                } else {
+                    showToast("Could not create (check R/W permission)")
+                }
             }
-        } catch (e: IOException) {
-            showToast("Could not create: ${e.message}")
         }
     }
 
@@ -736,6 +878,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dumpDirState("/storage/emulated/0", File("/storage/emulated/0"))
             dumpDirState("/sdcard", File("/sdcard"))
             dumpDirState("app external", ctx.getExternalFilesDir(null))
+            Dbg.log("root: available=${RootHelper.available()} enabled=${RootHelper.isRootEnabled()} variant=${RootHelper.suVersion()}")
+            val sz = ShizukuManager.status.value
+            Dbg.log("shizuku: installed=${sz.installed} running=${sz.running} perm=${sz.permissionGranted} bound=${sz.serviceBound} uid=${sz.uid}")
             val text = Dbg.dump()
             _state.update { it.copy(debugLogText = text) }
         }
@@ -865,18 +1010,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Helpers ----------
 
-    private fun sortEntries(list: List<File>, mode: Int, asc: Boolean): List<File> {
+    private fun sortEntries(
+        list: List<File>,
+        meta: Map<String, PrivilegedEntry>,
+        mode: Int,
+        asc: Boolean
+    ): List<File> {
         return list.sortedWith { a, b ->
-            val da = a.isDirectory
-            val db = b.isDirectory
+            val ma = meta[a.absolutePath]
+            val mb = meta[b.absolutePath]
+            val da = ma?.isDirectory ?: a.isDirectory
+            val db = mb?.isDirectory ?: b.isDirectory
             if (da != db) return@sortedWith if (da) -1 else 1
             val r = when (mode) {
                 1 -> {
-                    val x = if (da) 0L else a.length()
-                    val y = if (db) 0L else b.length()
+                    val x = if (da) 0L else (ma?.size ?: a.length())
+                    val y = if (db) 0L else (mb?.size ?: b.length())
                     x.compareTo(y)
                 }
-                2 -> a.lastModified().compareTo(b.lastModified())
+                2 -> (ma?.lastModifiedMs ?: a.lastModified()).compareTo(mb?.lastModifiedMs ?: b.lastModified())
                 3 -> {
                     val e = FileUtils.ext(a).compareTo(FileUtils.ext(b), ignoreCase = true)
                     if (e != 0) e else a.name.compareTo(b.name, ignoreCase = true)
