@@ -14,13 +14,16 @@ sealed interface AppRoute {
     data object HomeBrowser : AppRoute
 
     @Serializable
-    data class Send(val initialPaths: List<String> = emptyList()) : AppRoute
+    data class Send(
+        val initialPaths: List<String> = emptyList(),
+        val intakeNonce: Long = 0L
+    ) : AppRoute
 
     @Serializable
     data object Receive : AppRoute
 
     @Serializable
-    data class PickFiles(val preselectedPaths: List<String> = emptyList()) : AppRoute
+    data class PickFiles(val preselectedJson: String = "[]") : AppRoute
 
     @Serializable
     data class TextViewer(

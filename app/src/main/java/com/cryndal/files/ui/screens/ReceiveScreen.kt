@@ -15,7 +15,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,8 +57,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cryndal.files.R
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
-import com.cryndal.files.transfer.ReceivedItem
-import com.cryndal.files.transfer.WifiDirectManager
+import com.cryndal.files.share.ReceivedShareFile
+import com.cryndal.files.share.WifiDirectController
 import com.cryndal.files.ui.components.CryndalTopBar
 import com.cryndal.files.ui.components.GhostActionButton
 import com.cryndal.files.ui.components.PulseRadar
@@ -82,12 +87,12 @@ fun ReceiveScreen(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        viewModel.startDirect()
+        viewModel.startWifiDirect()
     }
 
     LaunchedEffect(st.requestPermissionNonce) {
         if (st.requestPermissionNonce > 0) {
-            permLauncher.launch(WifiDirectManager.permissions())
+            permLauncher.launch(WifiDirectController.requiredPermissions())
         }
     }
 
@@ -98,7 +103,7 @@ fun ReceiveScreen(
         }
     }
 
-    fun openItem(item: ReceivedItem) {
+    fun openReceived(item: ReceivedShareFile) {
         try {
             val uri = item.contentUri ?: item.file?.let { FileProviderLite.uriFor(ctx, it) }
             if (uri == null) {
@@ -118,8 +123,8 @@ fun ReceiveScreen(
     Scaffold(
         containerColor = c.bg,
         topBar = {
-            androidx.compose.foundation.layout.Box(modifier = Modifier.statusBarsPadding()) {
-                CryndalTopBar(title = "Received", onBack = onBack)
+            Box(modifier = Modifier.statusBarsPadding()) {
+                CryndalTopBar(title = "Receive Files", onBack = onBack)
             }
         }
     ) { paddingValues ->
@@ -129,26 +134,27 @@ fun ReceiveScreen(
                 .padding(paddingValues)
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 12.dp, bottom = 20.dp)
+                .padding(start = 14.dp, end = 14.dp, bottom = 24.dp)
         ) {
-            // Hero card with radar + device name
+            // Hero Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp, bottom = 12.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(c.card)
-                    .padding(top = 14.dp, bottom = 16.dp),
+                    .border(1.dp, c.divider.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 PulseRadar(
                     color = c.teal,
                     iconRes = R.drawable.ic_download_w,
-                    size = 150.dp,
-                    iconSize = 52.dp
+                    size = 126.dp,
+                    iconSize = 44.dp
                 )
                 Text(
-                    text = "THIS PHONE",
+                    text = "THIS DEVICE",
                     fontSize = 11.sp,
                     color = c.sectionHeader,
                     letterSpacing = 1.sp
@@ -159,84 +165,142 @@ fun ReceiveScreen(
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = c.textPrimary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                    textAlign = TextAlign.Center
                 )
-                if (st.wifiDirectState.isNotEmpty()) {
+                if (st.wifiDirectStatus.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = st.wifiDirectState,
+                        text = st.wifiDirectStatus,
                         fontSize = 12.sp,
                         color = c.teal,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                        textAlign = TextAlign.Center
                     )
                 }
-                Spacer(Modifier.height(4.dp))
-                GhostActionButton(
-                    label = "Change name",
-                    color = c.teal,
-                    onClick = { showRenameDialog = true },
-                    modifier = Modifier.testTag("btn_change_device_name")
-                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GhostActionButton(
+                        label = "Rename",
+                        color = c.teal,
+                        onClick = { showRenameDialog = true },
+                        modifier = Modifier.testTag("btn_change_device_name")
+                    )
+                    GhostActionButton(
+                        label = "Refresh IPs",
+                        color = c.blue,
+                        onClick = { viewModel.refreshNetworkInfo() },
+                        modifier = Modifier.testTag("btn_refresh_receive_ips")
+                    )
+                }
             }
 
-            if (st.statusText.isNotEmpty()) {
+            // Network Addresses Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    .border(1.dp, c.divider.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .padding(14.dp)
+            ) {
                 Text(
-                    text = st.statusText,
+                    text = st.statusText.ifEmpty { "Ready to receive" },
                     fontSize = 13.sp,
-                    color = c.textSecondary,
-                    lineHeight = 18.sp,
+                    color = c.textPrimary,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(6.dp))
+                if (st.localInterfaces.isEmpty()) {
+                    Text(
+                        text = "Tap here to open Wi-Fi / Hotspot settings",
+                        fontSize = 12.sp,
+                        color = c.teal,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            try {
+                                ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                            } catch (_: Exception) {
+                                viewModel.showToast("Open Settings > Wi-Fi")
+                            }
+                        }
+                    )
+                } else {
+                    st.localInterfaces.forEach { iface ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(iface.label, fontSize = 12.sp, color = c.textSecondary)
+                            Text(
+                                text = "${iface.ip}:${st.port}",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.teal
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Live incoming progress
+            st.progress?.let { prog ->
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 4.dp, end = 4.dp, bottom = 10.dp)
-                        .then(
-                            if (st.noWifi) {
-                                Modifier.clickable {
-                                    try {
-                                        ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-                                    } catch (_: Exception) {
-                                        viewModel.showToast("Open Settings > Wi-Fi")
-                                    }
-                                }
-                            } else Modifier
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.teal.copy(alpha = 0.12f))
+                        .border(1.dp, c.teal.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = st.progressLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.teal
+                    )
+                    if (prog.bytesTotal > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { (prog.percent / 100f).coerceIn(0f, 1f) },
+                            color = c.teal,
+                            trackColor = c.progressTrack,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
                         )
-                )
-            }
-
-            if (st.progressText.isNotEmpty()) {
-                Text(
-                    text = st.progressText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = c.teal,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
-                )
+                    }
+                }
             }
 
             Text(
-                text = "RECEIVED FILES",
+                text = "RECEIVED FILES (${st.receivedFiles.size})",
                 fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
                 color = c.sectionHeader,
-                letterSpacing = 1.sp,
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+                letterSpacing = 0.8.sp,
+                modifier = Modifier.padding(start = 2.dp, bottom = 8.dp)
             )
 
             if (st.receivedFiles.isEmpty()) {
                 Text(
-                    text = "Nothing received yet.",
+                    text = "Files and APKs sent to this phone will be saved in Download/CryndalShare.",
                     fontSize = 13.sp,
                     color = c.textSecondary,
-                    modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+                    modifier = Modifier.padding(start = 2.dp)
                 )
             } else {
                 st.receivedFiles.forEach { item ->
+                    val isApk = item.name.endsWith(".apk", ignoreCase = true)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(13.dp))
                             .background(c.card)
+                            .border(1.dp, c.divider.copy(alpha = 0.5f), RoundedCornerShape(13.dp))
+                            .clickable { openReceived(item) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -256,9 +320,9 @@ fun ReceiveScreen(
                             )
                         }
                         GhostActionButton(
-                            label = "Open",
+                            label = if (isApk) "Install" else "Open",
                             color = c.teal,
-                            onClick = { openItem(item) },
+                            onClick = { openReceived(item) },
                             modifier = Modifier.testTag("open_received_${item.name}")
                         )
                     }
@@ -269,8 +333,8 @@ fun ReceiveScreen(
 
     if (showRenameDialog) {
         TextPromptDialog(
-            title = "Phone name",
-            message = "The other phone will see this name.",
+            title = "Device name",
+            message = "Other phones will see this name when scanning.",
             initialValue = st.deviceName,
             confirmLabel = "Save",
             onDismiss = { showRenameDialog = false },

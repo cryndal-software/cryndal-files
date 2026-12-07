@@ -10,7 +10,9 @@ package com.cryndal.files.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
@@ -111,6 +113,8 @@ fun MenuBottomSheet(
     onOpenAndroidObb: () -> Unit,
     onStorageInfo: () -> Unit,
     onAbout: () -> Unit,
+    onFeatures: () -> Unit,
+    onBugReport: () -> Unit,
     onStorageAccess: () -> Unit,
     onDebugLog: () -> Unit,
     onSendFolder: () -> Unit,
@@ -352,6 +356,22 @@ fun MenuBottomSheet(
                     onClick = { onDismiss(); onDebugLog() }
                 )
                 SheetMenuRow(
+                    title = "App features in detail",
+                    subtitle = "All tools, capabilities & specifications",
+                    iconRes = R.drawable.ic_puzzle_w,
+                    badge = "DETAILS",
+                    badgeColor = c.teal,
+                    onClick = { onDismiss(); onFeatures() }
+                )
+                SheetMenuRow(
+                    title = "Report a bug",
+                    subtitle = "Email report.cryndal@gmail.com",
+                    iconRes = R.drawable.ic_code,
+                    badge = "SUPPORT",
+                    badgeColor = c.orange,
+                    onClick = { onDismiss(); onBugReport() }
+                )
+                SheetMenuRow(
                     title = "Check for updates",
                     subtitle = "GitHub releases",
                     iconRes = R.drawable.ic_refresh_w,
@@ -359,7 +379,7 @@ fun MenuBottomSheet(
                 )
                 SheetMenuRow(
                     title = "About Cryndal Files",
-                    subtitle = "Version & features",
+                    subtitle = "Cryndal Software • Mamun M.",
                     iconRes = R.drawable.ic_more,
                     onClick = { onDismiss(); onAbout() }
                 )
@@ -1337,37 +1357,149 @@ fun AboutDialog(
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
-    val version = UpdateChecker.currentVersion(ctx)
     val c = LocalCryndalColors.current
-    val msg = """
-        Cryndal Files $version
+    val version = "2.0"
+    val packageName = ctx.packageName
 
-        A fast, lightweight file manager for Android.
-
-        What you can do
-        • Browse internal storage, SD cards, Root (/), Android/data & Android/obb (Shizuku or Root)
-        • Built-in Code Editor with syntax highlighting, find/replace & line numbers
-        • View & extract ZIP, 7z, RAR, TAR, GZ, BZ2 & XZ archives
-        • Inspect APK packages (manifest, permissions, components, SHA-256)
-        • Background copy & extract service with progress notification & Keep Screen On
-        • Wi-Fi Direct, LAN & Browser file sharing
-
-        Made by Cryndal Software.
-        © 2026 Cryndal
-
-        Package: ${ctx.packageName}
-    """.trimIndent()
+    fun openUrl(url: String) {
+        try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(i)
+        } catch (_: Exception) {}
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("About") },
+        title = null,
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState())
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(msg, fontSize = 14.sp, lineHeight = 20.sp)
+                Spacer(Modifier.height(4.dp))
+                // App Logo Badge
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.teal.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_allfiles_w),
+                        contentDescription = "Cryndal Files",
+                        tint = c.teal,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Cryndal Files",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary
+                )
+                Text(
+                    text = "Version $version (Build 200) • Android 5.0+",
+                    fontSize = 12.sp,
+                    color = c.textSecondary
+                )
+
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = c.divider)
+                Spacer(Modifier.height(12.dp))
+
+                // Copyright & Developer Information
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.bg)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Copyright © 2026 Cryndal Software",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary
+                    )
+                    Text(
+                        text = "Developed by Cryndal Software",
+                        fontSize = 12.sp,
+                        color = c.textSecondary
+                    )
+                    Text(
+                        text = "Mamun M. — Developer",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.teal
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "License: Mozilla Public License 2.0 (MPL-2.0)",
+                        fontSize = 11.sp,
+                        color = c.textSecondary
+                    )
+                    Text(
+                        text = "Package: $packageName",
+                        fontSize = 11.sp,
+                        color = c.textSecondary
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Interactive Links & Contacts
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.bg)
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AboutLinkRow(
+                        title = "Main Website",
+                        value = "cryndal.pages.dev",
+                        iconRes = R.drawable.ic_phone_w,
+                        onClick = { openUrl("https://cryndal.pages.dev") }
+                    )
+                    HorizontalDivider(color = c.divider.copy(alpha = 0.5f))
+                    AboutLinkRow(
+                        title = "Source Code",
+                        value = "github.com/cryndal-software/cryndal-files",
+                        iconRes = R.drawable.ic_code,
+                        onClick = { openUrl("https://github.com/cryndal-software/cryndal-files") }
+                    )
+                    HorizontalDivider(color = c.divider.copy(alpha = 0.5f))
+                    AboutLinkRow(
+                        title = "Cryndal Software Org",
+                        value = "github.com/cryndal-software",
+                        iconRes = R.drawable.ic_apps_w,
+                        onClick = { openUrl("https://github.com/cryndal-software") }
+                    )
+                    HorizontalDivider(color = c.divider.copy(alpha = 0.5f))
+                    AboutLinkRow(
+                        title = "Contact Email",
+                        value = "contact.cryndal@gmail.com",
+                        iconRes = R.drawable.ic_doc_w,
+                        onClick = { openEmailClient(ctx, "contact.cryndal@gmail.com", "Inquiry - Cryndal Files", "") }
+                    )
+                    HorizontalDivider(color = c.divider.copy(alpha = 0.5f))
+                    AboutLinkRow(
+                        title = "Bug Reports",
+                        value = "report.cryndal@gmail.com",
+                        iconRes = R.drawable.ic_more,
+                        onClick = { sendBugReportEmail(ctx) }
+                    )
+                }
             }
         },
         dismissButton = {
@@ -1384,6 +1516,255 @@ fun AboutDialog(
             }
         }
     )
+}
+
+@Composable
+private fun AboutLinkRow(
+    title: String,
+    value: String,
+    @DrawableRes iconRes: Int,
+    onClick: () -> Unit
+) {
+    val c = LocalCryndalColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.teal.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = title,
+                tint = c.teal,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 11.sp, color = c.textSecondary)
+            Text(value, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.teal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_dropdown_w),
+            contentDescription = "Open",
+            tint = c.textSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+fun FeaturesDialog(onDismiss: () -> Unit) {
+    val c = LocalCryndalColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.teal.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_puzzle_w),
+                        contentDescription = "Features",
+                        tint = c.teal,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Cryndal Files Features",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FeatureItemCard(
+                    title = "Root File Manager",
+                    desc = "Direct rootfs (/) browsing, system partition inspection, dynamic R/W vs R/O detection, remounting, and su detection (Magisk, KernelSU, APatch).",
+                    iconRes = R.drawable.ic_hash_w,
+                    tint = c.red
+                )
+                FeatureItemCard(
+                    title = "Android/data & Android/obb",
+                    desc = "Complete scoped storage bypass via Shizuku IPC or direct Root fallback to manage private app data and game OBB files on Android 11 to 15+.",
+                    iconRes = R.drawable.ic_android_w,
+                    tint = c.green
+                )
+                FeatureItemCard(
+                    title = "Fast Wi-Fi File Sharing",
+                    desc = "High-speed peer-to-peer file & app transfers over Wi-Fi Direct, Local LAN with instant QR code discovery, and modern Web Browser download mode for PC & iPhone.",
+                    iconRes = R.drawable.ic_upload_w,
+                    tint = c.teal
+                )
+                FeatureItemCard(
+                    title = "Built-in Code Editor",
+                    desc = "Syntax highlighting for Kotlin, Java, Python, C++, HTML, JS, JSON, XML, Markdown & Shell. Real-time search/replace, line numbers, and fast saving.",
+                    iconRes = R.drawable.ic_code,
+                    tint = c.blue
+                )
+                FeatureItemCard(
+                    title = "Powerful Archive Extractor & Viewer",
+                    desc = "Extract and browse ZIP, 7z, RAR, TAR, GZ, BZ2, XZ without decompressing. Full APK Inspector for manifest, components, certificates, and dex files.",
+                    iconRes = R.drawable.ic_archive_w,
+                    tint = c.orange
+                )
+                FeatureItemCard(
+                    title = "Installed Apps Manager",
+                    desc = "View all user and system apps, search instantly, launch, view system app info, extract/backup APK (and split APKS) to Downloads, share, or uninstall.",
+                    iconRes = R.drawable.ic_apps_w,
+                    tint = c.blue
+                )
+                FeatureItemCard(
+                    title = "All-Storage Media Categories",
+                    desc = "Instant scan for Audio, Video, Images, Docs, and Recent files across Internal Storage and external SD cards with fast persistent caching.",
+                    iconRes = R.drawable.ic_music_w,
+                    tint = c.orange
+                )
+                FeatureItemCard(
+                    title = "Background Operations & Notification",
+                    desc = "Copy, move, delete, and archive tasks continue in background with real-time status bar notifications and Keep Screen On toggle.",
+                    iconRes = R.drawable.ic_clock_w,
+                    tint = c.teal
+                )
+                FeatureItemCard(
+                    title = "Lightweight & Privacy First",
+                    desc = "Under 2.5 MB APK size, zero bloat, zero tracking, battery friendly, compatible with Android 5.0 (API 21) up to Android 15/16.",
+                    iconRes = R.drawable.ic_phone_w,
+                    tint = c.beige
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", color = c.teal, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun FeatureItemCard(
+    title: String,
+    desc: String,
+    @DrawableRes iconRes: Int,
+    tint: Color
+) {
+    val c = LocalCryndalColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.bg)
+            .padding(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(tint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = title,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = c.textPrimary
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = desc,
+                fontSize = 11.sp,
+                color = c.textSecondary,
+                lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+fun sendBugReportEmail(ctx: Context) {
+    val version = UpdateChecker.currentVersion(ctx)
+    val device = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})"
+    val subject = "[Bug Report] Cryndal Files v$version"
+    val body = """
+        Device: $device
+        App: Cryndal Files v$version (${ctx.packageName})
+        -------------------------------------------
+        Please describe the bug or issue you encountered:
+        
+    """.trimIndent()
+    openEmailClient(ctx, "report.cryndal@gmail.com", subject, body)
+}
+
+private fun openEmailClient(ctx: Context, email: String, subject: String, body: String) {
+    val mailtoUri = Uri.parse("mailto:$email?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}")
+    // 1) Try launching Gmail directly if available
+    try {
+        val gmailIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+            setPackage("com.google.android.gm")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(gmailIntent)
+        return
+    } catch (_: Exception) {
+    }
+    // 2) Try default mailto handler
+    try {
+        val mailIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(mailIntent)
+        return
+    } catch (_: Exception) {
+    }
+    // 3) Fallback to generic SEND chooser or copy email
+    try {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "message/rfc822"
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(Intent.createChooser(sendIntent, "Send Email").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    } catch (_: Exception) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Email", email))
+        android.widget.Toast.makeText(ctx, "No email app found. Copied $email", android.widget.Toast.LENGTH_SHORT).show()
+    }
 }
 
 @Composable

@@ -179,10 +179,51 @@ object RootHelper {
         }
     }
 
+    fun isUserStoragePath(path: String): Boolean {
+        val norm = if (path.isEmpty()) "/" else path
+        if (norm.startsWith("/storage/emulated") ||
+            norm.startsWith("/sdcard") ||
+            norm.startsWith("/storage/self") ||
+            norm.startsWith("/mnt/sdcard") ||
+            norm.startsWith("/mnt/user")
+        ) return true
+        // External SD cards usually mount at /storage/XXXX-XXXX
+        val stripped = norm.removePrefix("/storage/")
+        val firstSeg = stripped.substringBefore('/')
+        if (firstSeg.matches(Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$"))) {
+            return true
+        }
+        return false
+    }
+
     fun isSystemPath(path: String): Boolean {
         val norm = if (path.isEmpty()) "/" else path
         if (norm == "/") return true
-        return !norm.startsWith("/storage/emulated") && !norm.startsWith("/sdcard")
+        return !isUserStoragePath(norm)
+    }
+
+    fun isPathReadOnly(path: String): Boolean {
+        val f = File(path)
+        try {
+            if (f.exists() && f.canWrite()) {
+                return false
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            val stat = android.system.Os.statvfs(path)
+            val isRo = (stat.f_flag and android.system.OsConstants.ST_RDONLY.toLong()) != 0L
+            if (isRo) return true
+        } catch (_: Throwable) {}
+
+        if (isRootActive()) {
+            val q = quote(path)
+            val out = runSuCommand("[ -w $q ] && echo WRITABLE || echo READONLY", timeoutMs = 1500)
+            if (out?.contains("WRITABLE") == true) return false
+            if (out?.contains("READONLY") == true) return true
+        }
+
+        return try { !f.canWrite() } catch (_: Throwable) { false }
     }
 
     fun getMountInfo(path: String): MountInfo? {
@@ -206,20 +247,36 @@ object RootHelper {
             val fs = parts[2]
             val opts = parts[3].split(',')
 
+            if (mp == "rootfs" || fs == "rootfs") continue
+            if ((mp == "/proc" || mp == "/sys" || mp == "/dev") && !norm.startsWith(mp)) continue
+
             val matches = norm == mp ||
-                mp == "/" ||
-                norm.startsWith(if (mp.endsWith("/")) mp else "$mp/")
+                (mp != "/" && norm.startsWith(if (mp.endsWith("/")) mp else "$mp/")) ||
+                (mp == "/" && norm == "/")
             if (matches && mp.length > bestLen) {
                 bestLen = mp.length
-                val ro = opts.contains("ro") && !opts.contains("rw")
+                val mountRo = opts.contains("ro") && !opts.contains("rw")
+                val isSys = isSystemPath(norm)
+                val actualRo = if (isSys) (mountRo || isPathReadOnly(norm)) else isPathReadOnly(norm)
                 bestMatch = MountInfo(
                     mountPoint = mp,
                     fsType = fs,
                     device = dev,
-                    isReadOnly = ro,
-                    isSystemPartition = isSystemPath(norm)
+                    isReadOnly = actualRo,
+                    isSystemPartition = isSys
                 )
             }
+        }
+
+        if (bestMatch == null && isSystemPath(norm)) {
+            val ro = isPathReadOnly(norm)
+            bestMatch = MountInfo(
+                mountPoint = if (norm == "/") "/" else norm.substringBeforeLast('/', "/"),
+                fsType = "ext4",
+                device = "root",
+                isReadOnly = ro,
+                isSystemPartition = true
+            )
         }
         return bestMatch
     }

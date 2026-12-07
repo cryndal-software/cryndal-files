@@ -4,7 +4,7 @@
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
-*/
+ */
 package com.cryndal.files.shizuku
 
 import android.content.ComponentName
@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
 import com.cryndal.files.BuildConfig
 import com.cryndal.files.data.Dbg
@@ -80,28 +81,35 @@ object ShizukuManager {
         }
     }
 
-    private val binderListener = Shizuku.OnBinderReceivedListener {
-        refreshStatus()
-        if (hasPermission()) bindServiceIfReady()
-    }
-
-    private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        fileService = null
-        refreshStatus(bound = false, uid = -1)
-    }
-
-    private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (requestCode == REQ_CODE) {
-            val granted = grantResult == PackageManager.PERMISSION_GRANTED
-            Dbg.log("Shizuku permission result: granted=$granted")
+    private val binderListener by lazy {
+        Shizuku.OnBinderReceivedListener {
             refreshStatus()
-            if (granted) bindServiceIfReady()
+            if (hasPermission()) bindServiceIfReady()
+        }
+    }
+
+    private val binderDeadListener by lazy {
+        Shizuku.OnBinderDeadListener {
+            fileService = null
+            refreshStatus(bound = false, uid = -1)
+        }
+    }
+
+    private val permissionListener by lazy {
+        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+            if (requestCode == REQ_CODE) {
+                val granted = grantResult == PackageManager.PERMISSION_GRANTED
+                Dbg.log("Shizuku permission result: granted=$granted")
+                refreshStatus()
+                if (granted) bindServiceIfReady()
+            }
         }
     }
 
     @Synchronized
     fun init(ctx: Context) {
         appContext = ctx.applicationContext
+        if (Build.VERSION.SDK_INT < 24) return
         if (!initialized) {
             initialized = true
             try {
@@ -119,6 +127,7 @@ object ShizukuManager {
     }
 
     fun isInstalled(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
         return try {
             ctx.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
             true
@@ -128,6 +137,7 @@ object ShizukuManager {
     }
 
     fun isRunning(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
         return try {
             Shizuku.pingBinder()
         } catch (_: Throwable) {
@@ -136,6 +146,7 @@ object ShizukuManager {
     }
 
     fun hasPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
         return try {
             isRunning() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (_: Throwable) {

@@ -12,6 +12,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.net.wifi.p2p.WifiP2pDevice
 import android.view.WindowManager
@@ -22,6 +23,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -59,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,23 +73,31 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cryndal.files.R
 import com.cryndal.files.data.FileUtils
-import com.cryndal.files.transfer.DiscoveredDevice
-import com.cryndal.files.transfer.WifiDirectManager
+import com.cryndal.files.share.InstalledAppsHelper
+import com.cryndal.files.share.ShareItemKind
+import com.cryndal.files.share.ShareNetwork
+import com.cryndal.files.share.SharePeer
+import com.cryndal.files.share.ShareQueuedItem
+import com.cryndal.files.share.WifiDirectController
 import com.cryndal.files.ui.components.CryndalTopBar
+import com.cryndal.files.ui.components.FileThumbnail
 import com.cryndal.files.ui.components.GhostActionButton
 import com.cryndal.files.ui.components.PillButton
 import com.cryndal.files.ui.components.PulseRadar
 import com.cryndal.files.ui.theme.LocalCryndalColors
 import com.cryndal.files.viewmodel.SendViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
 fun SendScreen(
     initialPaths: List<String>,
-    pickedPathsResult: List<String>?,
+    intakeNonce: Long,
+    pickedItemsResult: List<ShareQueuedItem>?,
     onClearPickedResult: () -> Unit,
     onBack: () -> Unit,
-    onPickFiles: (List<String>) -> Unit,
+    onPickItems: (List<ShareQueuedItem>) -> Unit,
     viewModel: SendViewModel = viewModel()
 ) {
     val st by viewModel.state.collectAsStateWithLifecycle()
@@ -95,7 +107,7 @@ fun SendScreen(
     var initialized by rememberSaveable { mutableStateOf(false) }
     var autoPickedOnce by rememberSaveable { mutableStateOf(false) }
     var confirmDirectPeer by remember { mutableStateOf<WifiP2pDevice?>(null) }
-    var confirmLanDevice by remember { mutableStateOf<DiscoveredDevice?>(null) }
+    var confirmLanPeer by remember { mutableStateOf<SharePeer?>(null) }
     var showManualIpDialog by remember { mutableStateOf(false) }
 
     val keepScreenOn = st.sending || st.browserRunning
@@ -114,31 +126,36 @@ fun SendScreen(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val granted = results.values.all { it }
-        viewModel.onPermissionResult(granted)
+        viewModel.onPermissionResult(results.values.all { it })
     }
 
     LaunchedEffect(Unit) {
         if (!initialized) {
             initialized = true
-            viewModel.initWithPaths(initialPaths)
-            if (initialPaths.isEmpty() && !autoPickedOnce) {
+            viewModel.initialize(initialPaths)
+            if (initialPaths.isEmpty() && st.items.isEmpty() && intakeNonce == 0L && !autoPickedOnce) {
                 autoPickedOnce = true
-                onPickFiles(emptyList())
+                onPickItems(emptyList())
             }
         }
     }
 
-    LaunchedEffect(pickedPathsResult) {
-        if (pickedPathsResult != null) {
-            viewModel.syncPaths(pickedPathsResult)
+    LaunchedEffect(intakeNonce) {
+        if (intakeNonce > 0L) {
+            viewModel.consumeExternalIntakeIfAny()
+        }
+    }
+
+    LaunchedEffect(pickedItemsResult) {
+        if (pickedItemsResult != null) {
+            viewModel.replaceItems(pickedItemsResult)
             onClearPickedResult()
         }
     }
 
     LaunchedEffect(st.requestPermissionNonce) {
         if (st.requestPermissionNonce > 0) {
-            permLauncher.launch(WifiDirectManager.permissions())
+            permLauncher.launch(WifiDirectController.requiredPermissions())
         }
     }
 
@@ -153,7 +170,7 @@ fun SendScreen(
         containerColor = c.bg,
         topBar = {
             Box(modifier = Modifier.statusBarsPadding()) {
-                CryndalTopBar(title = "Sent", onBack = onBack)
+                CryndalTopBar(title = "Cryndal Share", onBack = onBack)
             }
         }
     ) { paddingValues ->
@@ -163,242 +180,298 @@ fun SendScreen(
                 .padding(paddingValues)
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 12.dp, bottom = 24.dp)
+                .padding(start = 14.dp, end = 14.dp, bottom = 24.dp)
         ) {
-            // Mode tabs
+            // Mode Switcher
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(top = 6.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val modes = listOf("Wi-Fi Direct", "Wi-Fi", "Browser")
-                modes.forEachIndexed { index, label ->
-                    val active = st.mode == index
+                val modes = listOf("Wi-Fi Direct", "Same Wi-Fi", "Browser")
+                modes.forEachIndexed { idx, label ->
+                    val active = st.mode == idx
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (active) c.teal else c.card)
-                            .then(
-                                if (!active) Modifier.border(1.dp, c.divider, RoundedCornerShape(22.dp))
-                                else Modifier
-                            )
-                            .clickable { viewModel.setMode(index) }
-                            .testTag("send_mode_$index"),
+                            .border(1.dp, if (active) c.teal else c.divider, RoundedCornerShape(14.dp))
+                            .clickable { viewModel.setMode(idx) }
+                            .testTag("send_mode_$idx"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (active) Color.White else c.textSecondary,
+                            color = if (active) Color.White else c.textPrimary,
                             maxLines = 1
                         )
                     }
                 }
             }
 
-            // Mode body
+            // Active Transfer Banner (shown in any mode)
+            if (st.sending || st.progress != null) {
+                val prog = st.progress
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.teal.copy(alpha = 0.12f))
+                        .border(1.dp, c.teal.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = st.stateTitle.ifEmpty { "Transferring…" },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (st.statusDetail.isNotEmpty()) {
+                                Text(
+                                    text = st.statusDetail,
+                                    fontSize = 12.sp,
+                                    color = c.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (st.sending) {
+                            GhostActionButton(
+                                label = "Cancel",
+                                color = c.red,
+                                onClick = { viewModel.cancelActiveTransfer() },
+                                modifier = Modifier.testTag("btn_cancel_transfer")
+                            )
+                        }
+                    }
+                    if (prog != null) {
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { (prog.percent / 100f).coerceIn(0f, 1f) },
+                            color = c.teal,
+                            trackColor = c.progressTrack,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+                }
+            }
+
             when (st.mode) {
                 SendViewModel.MODE_DIRECT -> {
-                    SendRadarCard(
-                        title = "Wi-Fi Direct",
-                        stateText = st.stateText,
+                    RadarStatusCard(
+                        title = st.stateTitle.ifEmpty { "Wi-Fi Direct" },
+                        detail = st.statusDetail,
                         iconRes = R.drawable.ic_upload_w
                     )
-                    if (st.peers.isEmpty()) {
-                        InfoCard(
-                            title = if (st.scanning) "Looking for phones…" else "No phone found yet.",
-                            sub = "Open Cryndal Files > Received on the other phone, then tap Scan."
+
+                    st.readyDirectPeer?.let { ready ->
+                        PeerActionRow(
+                            name = "${ready.name} (Linked)",
+                            sub = "${ready.ip}:${ready.port} • Tap to send immediately",
+                            accent = c.teal,
+                            onClick = { viewModel.sendToPeer(ready) }
                         )
-                        Spacer(Modifier.height(6.dp))
+                    }
+
+                    if (st.p2pPeers.isEmpty()) {
+                        EmptyPeerCard(
+                            title = if (st.scanning) "Scanning nearby phones…" else "No Wi-Fi Direct phone found yet",
+                            sub = "Open Cryndal Files → Receive on the other phone, then tap Scan."
+                        )
+                    } else {
+                        st.p2pPeers.forEach { device ->
+                            val devName = device.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: device.deviceAddress ?: "Android"
+                            val status = when (device.status) {
+                                WifiP2pDevice.CONNECTED -> "Connected • Tap to send"
+                                WifiP2pDevice.INVITED -> "Invited…"
+                                else -> "Tap to connect & send"
+                            }
+                            PeerActionRow(
+                                name = devName,
+                                sub = status,
+                                accent = c.teal,
+                                onClick = {
+                                    if (st.items.isEmpty()) {
+                                        viewModel.showToast("Select files or apps first")
+                                        onPickItems(emptyList())
+                                    } else {
+                                        confirmDirectPeer = device
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PillButton(
-                            label = "Scan",
+                            label = if (st.scanning) "Scanning…" else "Scan Nearby",
                             color = c.teal,
                             onClick = { viewModel.startDirectScan() },
                             modifier = Modifier.testTag("btn_scan_direct")
                         )
-                    } else {
-                        st.peers.forEach { d ->
-                            val name = d.deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: d.deviceAddress ?: "Phone"
-                            val status = when (d.status) {
-                                WifiP2pDevice.CONNECTED -> "connected"
-                                WifiP2pDevice.INVITED -> "invited"
-                                else -> "tap to send"
-                            }
-                            PeerRow(
-                                name = name,
-                                sub = status,
-                                onClick = {
-                                    if (st.sending) {
-                                        viewModel.showToast("Already sending…")
-                                    } else if (st.files.isEmpty()) {
-                                        viewModel.showToast("Add a file first")
-                                        onPickFiles(emptyList())
-                                    } else {
-                                        confirmDirectPeer = d
-                                    }
-                                }
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GhostActionButton(
-                                label = "Scan again",
-                                color = c.teal,
-                                onClick = { viewModel.startDirectScan() },
-                                modifier = Modifier.testTag("btn_rescan_direct")
-                            )
-                            GhostActionButton(
-                                label = "Enter IP manually",
-                                color = c.blue,
-                                onClick = { showManualIpDialog = true },
-                                modifier = Modifier.testTag("btn_manual_ip_direct")
-                            )
-                        }
+                        GhostActionButton(
+                            label = "Enter IP",
+                            color = c.blue,
+                            onClick = { showManualIpDialog = true },
+                            modifier = Modifier.testTag("btn_manual_ip_direct")
+                        )
                     }
                 }
 
                 SendViewModel.MODE_LAN -> {
-                    SendRadarCard(
-                        title = "Same Wi-Fi",
-                        stateText = st.stateText,
+                    RadarStatusCard(
+                        title = st.stateTitle.ifEmpty { "Same Wi-Fi / Hotspot" },
+                        detail = st.statusDetail,
                         iconRes = R.drawable.ic_upload_w
                     )
-                    if (st.lanDevices.isEmpty()) {
-                        InfoCard(
-                            title = if (st.scanning) "Looking for phones…" else "No phone found.",
-                            sub = "Both phones must be on the same Wi-Fi or hotspot. " +
-                                "If the other phone's name does not appear, type its IP below."
+
+                    if (st.lanPeers.isEmpty()) {
+                        EmptyPeerCard(
+                            title = if (st.scanning) "Searching local network…" else "No receiver detected yet",
+                            sub = "Connect both phones to the same Wi-Fi or Hotspot, open Receive on the other phone, or enter its IP below."
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PillButton(
-                                label = if (st.scanning) "Scanning…" else "Scan again",
-                                color = c.teal,
-                                onClick = { viewModel.startLanScan() },
-                                modifier = Modifier.testTag("btn_scan_lan")
-                            )
-                            GhostActionButton(
-                                label = "Enter IP",
-                                color = c.blue,
-                                onClick = { showManualIpDialog = true },
-                                modifier = Modifier.testTag("btn_manual_ip_lan")
-                            )
-                        }
                     } else {
-                        st.lanDevices.forEach { d ->
-                            PeerRow(
-                                name = d.name,
-                                sub = "${d.ip}  •  tap to send",
+                        st.lanPeers.forEach { peer ->
+                            PeerActionRow(
+                                name = peer.name,
+                                sub = "${peer.ip}:${peer.port}  •  ${peer.source.label}",
+                                accent = c.teal,
                                 onClick = {
-                                    if (st.sending) {
-                                        viewModel.showToast("Already sending…")
-                                    } else if (st.files.isEmpty()) {
-                                        viewModel.showToast("Add a file first")
-                                        onPickFiles(emptyList())
+                                    if (st.items.isEmpty()) {
+                                        viewModel.showToast("Select files or apps first")
+                                        onPickItems(emptyList())
                                     } else {
-                                        confirmLanDevice = d
+                                        confirmLanPeer = peer
                                     }
                                 }
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GhostActionButton(
-                                label = "Scan again",
-                                color = c.teal,
-                                onClick = { viewModel.startLanScan() },
-                                modifier = Modifier.testTag("btn_rescan_lan")
-                            )
-                            GhostActionButton(
-                                label = "Enter IP manually",
-                                color = c.blue,
-                                onClick = { showManualIpDialog = true },
-                                modifier = Modifier.testTag("btn_manual_ip_lan_list")
-                            )
-                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PillButton(
+                            label = if (st.scanning) "Scanning…" else "Scan Wi-Fi",
+                            color = c.teal,
+                            onClick = { viewModel.startLanScan() },
+                            modifier = Modifier.testTag("btn_scan_lan")
+                        )
+                        GhostActionButton(
+                            label = "Enter IP",
+                            color = c.blue,
+                            onClick = { showManualIpDialog = true },
+                            modifier = Modifier.testTag("btn_manual_ip_lan")
+                        )
                     }
                 }
 
                 SendViewModel.MODE_BROWSER -> {
-                    val serverReady = st.browserRunning && st.browserPort > 0
-                    val urlText = if (serverReady) {
-                        "http://${st.localIp ?: "127.0.0.1"}:${st.browserPort}"
-                    } else {
-                        "Server not started"
-                    }
+                    val running = st.browserRunning && st.browserPort > 0
+                    val activeIp = st.selectedInterfaceIp ?: st.localInterfaces.firstOrNull()?.ip ?: "127.0.0.1"
+                    val shareUrl = if (running) "http://$activeIp:${st.browserPort}" else "Web Share OFF"
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 10.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(c.card)
+                            .border(1.dp, c.divider.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                             .padding(16.dp)
                     ) {
                         Text(
-                            text = if (!serverReady) {
-                                "PC Browser server is OFF. Tap \"Start server\" below."
-                            } else {
-                                "Open this address in the PC or other phone's browser, then tap a file"
-                            },
+                            text = if (running) "Open this address in any PC or phone browser:" else "Start Web Share to let any browser download these files & apps.",
                             fontSize = 13.sp,
                             color = c.textSecondary
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = urlText,
+                            text = shareUrl,
                             fontSize = 20.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             color = c.teal
                         )
-                        if (serverReady && st.alternateUrls.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "Also: ${st.alternateUrls.joinToString("  /  ")}",
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = c.textSecondary
-                            )
+
+                        if (st.localInterfaces.size > 1 && running) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                st.localInterfaces.forEach { iface ->
+                                    val sel = iface.ip == activeIp
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) c.teal.copy(alpha = 0.16f) else c.bg)
+                                            .border(1.dp, if (sel) c.teal else c.divider, RoundedCornerShape(10.dp))
+                                            .clickable { viewModel.selectBrowserInterface(iface.ip) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${iface.label}: ${iface.ip}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (sel) c.teal else c.textPrimary
+                                        )
+                                    }
+                                }
+                            }
                         }
+
+                        if (st.statusDetail.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(st.statusDetail, fontSize = 12.sp, color = c.textSecondary)
+                        }
+
                         Spacer(Modifier.height(12.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (!serverReady) {
+                            if (!running) {
                                 PillButton(
-                                    label = "Start server",
+                                    label = "Start Web Share",
                                     color = c.teal,
                                     onClick = { viewModel.startBrowser() },
                                     modifier = Modifier.testTag("btn_start_browser")
                                 )
                             } else {
                                 PillButton(
-                                    label = "Copy link",
+                                    label = "Copy Link",
                                     color = c.teal,
                                     onClick = {
                                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("share link", urlText))
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Cryndal Share URL", shareUrl))
                                         viewModel.showToast("Link copied")
                                     },
                                     modifier = Modifier.testTag("btn_copy_link")
                                 )
                                 GhostActionButton(
-                                    label = "Open here",
+                                    label = "Test Local",
                                     color = c.blue,
                                     onClick = {
                                         try {
                                             ctx.startActivity(
-                                                Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    Uri.parse("http://127.0.0.1:${st.browserPort}/")
-                                                )
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:${st.browserPort}/"))
                                             )
                                         } catch (_: Exception) {
                                             viewModel.showToast("No browser found")
@@ -407,7 +480,7 @@ fun SendScreen(
                                     modifier = Modifier.testTag("btn_open_here")
                                 )
                                 PillButton(
-                                    label = "Stop server",
+                                    label = "Stop",
                                     color = c.red,
                                     onClick = { viewModel.stopBrowser() },
                                     modifier = Modifier.testTag("btn_stop_browser")
@@ -415,7 +488,7 @@ fun SendScreen(
                             }
                         }
 
-                        if (serverReady && st.qrBitmap != null) {
+                        if (running && st.qrBitmap != null) {
                             Spacer(Modifier.height(14.dp))
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
@@ -429,13 +502,13 @@ fun SendScreen(
                                 ) {
                                     Image(
                                         bitmap = st.qrBitmap!!.asImageBitmap(),
-                                        contentDescription = "QR Code for $urlText",
-                                        modifier = Modifier.size(230.dp)
+                                        contentDescription = "QR code for $shareUrl",
+                                        modifier = Modifier.size(210.dp)
                                     )
                                 }
-                                Spacer(Modifier.height(8.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Scan with a phone camera to open this link",
+                                    text = "Scan QR to open in another phone's browser",
                                     fontSize = 11.sp,
                                     color = c.textSecondary,
                                     textAlign = TextAlign.Center
@@ -443,92 +516,54 @@ fun SendScreen(
                             }
                         }
                     }
-
-                    if (st.files.isEmpty()) {
-                        InfoCard(
-                            title = "No files yet.",
-                            sub = "Tap \"+ Add files\" below."
-                        )
-                    }
                 }
             }
 
-            // Files to send section
+            // Queued Files & Apps section
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp, top = 18.dp, bottom = 8.dp),
+                    .padding(start = 2.dp, top = 18.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "FILES TO SEND",
+                    text = "QUEUE (${st.items.size})",
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
                     color = c.sectionHeader,
-                    letterSpacing = 1.sp,
+                    letterSpacing = 0.8.sp,
                     modifier = Modifier.weight(1f)
                 )
                 GhostActionButton(
-                    label = "+ Add files",
+                    label = "+ Add Files / Apps",
                     color = c.teal,
-                    onClick = { onPickFiles(st.files.map { it.absolutePath }) },
+                    onClick = { onPickItems(st.items) },
                     modifier = Modifier.testTag("btn_add_files")
                 )
             }
 
-            if (st.files.isEmpty()) {
-                Text(
-                    text = "No files yet. Tap \"+ Add files\".",
-                    fontSize = 13.sp,
-                    color = c.textSecondary,
-                    modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+            if (st.items.isEmpty()) {
+                EmptyPeerCard(
+                    title = "Nothing selected yet",
+                    sub = "Tap \"+ Add Files / Apps\" to pick files, folders, or any installed app."
                 )
             } else {
-                st.files.forEach { file ->
-                    SendQueuedFileRow(
-                        file = file,
-                        onRemove = { viewModel.removeFile(file) }
+                st.items.forEach { item ->
+                    QueuedShareItemRow(
+                        item = item,
+                        onRemove = { viewModel.removeItem(item) }
                     )
                 }
-            }
-
-            st.progress?.let { pct ->
-                Spacer(Modifier.height(14.dp))
-                LinearProgressIndicator(
-                    progress = { (pct.coerceIn(0, 100)) / 100f },
-                    color = c.teal,
-                    trackColor = c.progressTrack,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .padding(horizontal = 4.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                )
-            }
-
-            if (st.statusText.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = st.statusText,
-                    fontSize = 13.sp,
-                    color = c.textSecondary,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
             }
         }
     }
 
     confirmDirectPeer?.let { peer ->
-        val name = peer.deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: peer.deviceAddress ?: "Phone"
+        val name = peer.deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: peer.deviceAddress ?: "Device"
         AlertDialog(
             onDismissRequest = { confirmDirectPeer = null },
-            title = { Text("Send to $name?") },
-            text = {
-                Text(
-                    "Wi-Fi Direct will connect the two phones. " +
-                        "Accept the connection request on the other phone if it appears."
-                )
-            },
+            title = { Text("Send ${st.items.size} item(s) to $name?") },
+            text = { Text("Wi-Fi Direct will link both phones and send automatically. Keep Receive open on $name.") },
             confirmButton = {
                 TextButton(onClick = {
                     val p = peer
@@ -542,47 +577,50 @@ fun SendScreen(
         )
     }
 
-    confirmLanDevice?.let { d ->
+    confirmLanPeer?.let { peer ->
         AlertDialog(
-            onDismissRequest = { confirmLanDevice = null },
-            title = { Text("Send to ${d.name}?") },
-            text = { Text("${st.files.size} item(s). Keep both screens open.") },
+            onDismissRequest = { confirmLanPeer = null },
+            title = { Text("Send ${st.items.size} item(s) to ${peer.name}?") },
+            text = { Text("Target: ${peer.ip}:${peer.port}") },
             confirmButton = {
                 TextButton(onClick = {
-                    val target = d
-                    confirmLanDevice = null
-                    viewModel.sendToLanDevice(target)
+                    val target = peer
+                    confirmLanPeer = null
+                    viewModel.sendToPeer(target)
                 }) { Text("Send") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmLanDevice = null }) { Text("Cancel") }
+                TextButton(onClick = { confirmLanPeer = null }) { Text("Cancel") }
             }
         )
     }
 
     if (showManualIpDialog) {
-        ManualIpDialog(
+        val suggestedPrefix = remember(st.localInterfaces) {
+            st.localInterfaces.firstOrNull()?.ip?.let { ip ->
+                val dot = ip.lastIndexOf('.')
+                if (dot > 0) ip.substring(0, dot + 1) else "192.168."
+            } ?: "192.168."
+        }
+        ManualIpPromptDialog(
+            initialIpPrefix = suggestedPrefix,
             onDismiss = { showManualIpDialog = false },
             onSend = { ip, port ->
                 showManualIpDialog = false
-                if (st.files.isEmpty()) {
-                    viewModel.showToast("Add a file first")
-                    onPickFiles(emptyList())
+                if (st.items.isEmpty()) {
+                    viewModel.showToast("Add files or apps first")
+                    onPickItems(emptyList())
                 } else {
-                    viewModel.sendToManual(ip, port)
+                    viewModel.sendToManualIp(ip, port)
                 }
             },
-            onInvalid = { msg -> viewModel.showToast(msg) }
+            onInvalid = { viewModel.showToast(it) }
         )
     }
 }
 
 @Composable
-private fun SendRadarCard(
-    title: String,
-    stateText: String,
-    iconRes: Int
-) {
+private fun RadarStatusCard(title: String, detail: String, iconRes: Int) {
     val c = LocalCryndalColors.current
     Column(
         modifier = Modifier
@@ -590,61 +628,50 @@ private fun SendRadarCard(
             .padding(bottom = 10.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(c.card)
-            .padding(vertical = 14.dp),
+            .border(1.dp, c.divider.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+            .padding(vertical = 14.dp, horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        PulseRadar(color = c.teal, iconRes = iconRes, size = 132.dp, iconSize = 46.dp)
+        PulseRadar(color = c.teal, iconRes = iconRes, size = 112.dp, iconSize = 40.dp)
         Text(
             text = title,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            color = c.textPrimary
+            color = c.textPrimary,
+            textAlign = TextAlign.Center
         )
-        if (stateText.isNotEmpty()) {
+        if (detail.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = stateText,
+                text = detail,
                 fontSize = 12.sp,
                 color = c.textSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 20.dp)
+                textAlign = TextAlign.Center
             )
         }
     }
 }
 
 @Composable
-private fun InfoCard(title: String, sub: String) {
+private fun EmptyPeerCard(title: String, sub: String) {
     val c = LocalCryndalColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
+            .padding(bottom = 8.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(c.card)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .border(1.dp, c.divider.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            .padding(14.dp)
     ) {
-        Text(
-            text = title,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = c.textPrimary
-        )
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
         Spacer(Modifier.height(3.dp))
-        Text(
-            text = sub,
-            fontSize = 12.sp,
-            color = c.textSecondary
-        )
+        Text(sub, fontSize = 12.sp, color = c.textSecondary)
     }
 }
 
 @Composable
-private fun PeerRow(
-    name: String,
-    sub: String,
-    onClick: () -> Unit
-) {
+private fun PeerActionRow(name: String, sub: String, accent: Color, onClick: () -> Unit) {
     val c = LocalCryndalColors.current
     Row(
         modifier = Modifier
@@ -652,61 +679,106 @@ private fun PeerRow(
             .padding(bottom = 6.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(c.card)
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = name,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = sub,
-                fontSize = 11.sp,
-                color = c.textSecondary
-            )
+            Text(name, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, fontSize = 12.sp, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = "SEND",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = c.teal
-        )
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.copy(alpha = 0.14f))
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text("SEND", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent)
+        }
     }
 }
 
 @Composable
-private fun SendQueuedFileRow(
-    file: File,
-    onRemove: () -> Unit
-) {
+private fun QueuedShareItemRow(item: ShareQueuedItem, onRemove: () -> Unit) {
     val c = LocalCryndalColors.current
+    val ctx = LocalContext.current
+    var appIcon by remember(item.packageName) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(item.packageName) {
+        val pkg = item.packageName
+        if (item.kind == ShareItemKind.APP && !pkg.isNullOrBlank()) {
+            appIcon = withContext(Dispatchers.IO) { InstalledAppsHelper.getAppIcon(ctx, pkg) }
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(13.dp))
             .background(c.card)
-            .padding(start = 14.dp, top = 11.dp, end = 8.dp, bottom = 11.dp),
+            .border(1.dp, c.divider.copy(alpha = 0.45f), RoundedCornerShape(13.dp))
+            .padding(start = 12.dp, top = 10.dp, end = 6.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        when {
+            item.kind == ShareItemKind.APP && appIcon != null -> {
+                Image(
+                    bitmap = appIcon!!.asImageBitmap(),
+                    contentDescription = item.displayName,
+                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp))
+                )
+            }
+            item.kind == ShareItemKind.APP -> {
+                Icon(
+                    painter = painterResource(R.drawable.ic_apk),
+                    contentDescription = item.displayName,
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+            else -> {
+                FileThumbnail(file = File(item.path), size = 36.dp)
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = item.displayName,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(6.dp))
+                val badge = when (item.kind) {
+                    ShareItemKind.APP -> if (item.isSplitApp) "APP BUNDLE" else "APP"
+                    ShareItemKind.FOLDER -> "FOLDER"
+                    ShareItemKind.EXTERNAL -> "SHARED"
+                    ShareItemKind.FILE -> null
+                }
+                if (badge != null) {
+                    Text(
+                        text = badge,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.teal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.teal.copy(alpha = 0.14f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
             Text(
-                text = file.name,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis
-            )
-            Text(
-                text = if (file.isDirectory) "folder" else FileUtils.formatSize(file.length()),
+                text = if (item.kind == ShareItemKind.FOLDER) "Folder (will send as .zip)"
+                else FileUtils.formatSize(item.sizeBytes),
                 fontSize = 11.sp,
                 color = c.textSecondary
             )
@@ -715,40 +787,41 @@ private fun SendQueuedFileRow(
             label = "✕",
             color = c.red,
             onClick = onRemove,
-            modifier = Modifier.testTag("remove_${file.name}")
+            modifier = Modifier.testTag("remove_${item.id}")
         )
     }
 }
 
 @Composable
-private fun ManualIpDialog(
+private fun ManualIpPromptDialog(
+    initialIpPrefix: String,
     onDismiss: () -> Unit,
     onSend: (String, Int) -> Unit,
     onInvalid: (String) -> Unit
 ) {
-    var ip by remember { mutableStateOf("") }
-    var portStr by remember { mutableStateOf(SendViewModel.DIRECT_PORT_BASE.toString()) }
+    var ip by remember { mutableStateOf(initialIpPrefix) }
+    var portStr by remember { mutableStateOf(ShareNetwork.TRANSFER_PORT.toString()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Receiver phone's IP / port") },
+        title = { Text("Receiver IP & Port") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Open Received on the other phone. Its IP and port are shown on that screen.",
+                    text = "Open Receive on the other phone and enter any IP shown there.",
                     fontSize = 13.sp
                 )
                 OutlinedTextField(
                     value = ip,
                     onValueChange = { ip = it },
-                    placeholder = { Text("192.168.0.50") },
+                    placeholder = { Text("192.168.0.105") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_ip_input")
                 )
                 OutlinedTextField(
                     value = portStr,
                     onValueChange = { portStr = it },
-                    placeholder = { Text("8090") },
+                    placeholder = { Text("8095") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_port_input")
                 )
@@ -757,14 +830,13 @@ private fun ManualIpDialog(
         confirmButton = {
             TextButton(onClick = {
                 val cleanIp = ip.trim()
-                val cleanPort = portStr.trim()
-                if (cleanIp.isEmpty() || !cleanIp.contains(".") || cleanPort.isEmpty()) {
-                    onInvalid("Enter valid IP and port like 192.168.0.50 8090")
+                val port = portStr.trim().toIntOrNull()
+                if (cleanIp.count { it == '.' } != 3) {
+                    onInvalid("Enter a valid IPv4 address like 192.168.0.105")
                     return@TextButton
                 }
-                val port = cleanPort.toIntOrNull()
-                if (port == null || port <= 0) {
-                    onInvalid("Invalid port number")
+                if (port == null || port !in 1..65535) {
+                    onInvalid("Enter a valid port")
                     return@TextButton
                 }
                 onSend(cleanIp, port)

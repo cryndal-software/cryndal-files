@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
@@ -79,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cryndal.files.R
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.MediaCategory
 import com.cryndal.files.data.PrivilegedFs
 import com.cryndal.files.data.RootHelper
 import com.cryndal.files.service.FileTaskManager
@@ -122,6 +125,8 @@ fun HomeAndBrowserScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
     var showMenuSheet by remember { mutableStateOf(false) }
+    var showAppsSheet by remember { mutableStateOf(false) }
+    var showFeaturesDialog by remember { mutableStateOf(false) }
     var showNewMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var activePrompt by remember { mutableStateOf<ActivePrompt?>(null) }
@@ -408,30 +413,28 @@ fun HomeAndBrowserScreen(
                             )
                         }
 
-                        // Compact Root / Shizuku / R-O / R-W indicator pill in top bar!
+                        // Compact Root / Shizuku / R-O / R-W indicator pill in top bar (only on real system or restricted folders)
                         val mount = st.mountInfo
-                        val showMountBadge = !st.homeMode && (
+                        val isPrivilegedFolder = !st.homeMode && (
                             RootHelper.isSystemPath(st.currentDir.absolutePath) ||
-                                PrivilegedFs.isAndroidDataOrObb(st.currentDir.absolutePath) ||
-                                st.rootAvailable
-                            )
-                        if (showMountBadge) {
+                                PrivilegedFs.isAndroidDataOrObb(st.currentDir.absolutePath)
+                        )
+                        if (isPrivilegedFolder) {
+                            val isRo = mount?.isReadOnly == true
                             val badgeText = buildString {
                                 if (PrivilegedFs.isAndroidDataOrObb(st.currentDir.absolutePath) && shizukuStatus.serviceBound) {
                                     append("SHIZUKU")
                                 } else if (st.rootAvailable) {
                                     append("ROOT")
+                                } else {
+                                    append("SYSTEM")
                                 }
-                                if (mount != null) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append(if (mount.isReadOnly) "R/O" else "R/W")
-                                }
-                            }.ifEmpty { "RESTRICTED" }
-                            val isRo = mount?.isReadOnly == true
+                                append(if (isRo) " • R/O" else " • R/W")
+                            }
                             val pillColor = when {
                                 isRo -> c.orange
                                 st.rootAvailable || shizukuStatus.serviceBound -> c.green
-                                else -> c.red
+                                else -> c.teal
                             }
                             Box(
                                 modifier = Modifier
@@ -601,25 +604,7 @@ fun HomeAndBrowserScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            DockNavItem(
-                                label = "Home",
-                                iconRes = R.drawable.ic_home_w,
-                                active = st.homeMode,
-                                onClick = { viewModel.showHome() },
-                                modifier = Modifier.weight(1f).testTag("nav_home")
-                            )
-
-                            DockNavItem(
-                                label = "Files",
-                                iconRes = R.drawable.ic_allfiles_w,
-                                active = !st.homeMode,
-                                onClick = {
-                                    if (st.homeMode) viewModel.openDir(st.homeDir)
-                                    else viewModel.refreshCurrentDir()
-                                },
-                                modifier = Modifier.weight(1f).testTag("nav_files")
-                            )
-
+                            // 1. New
                             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 DockNavItem(
                                     label = "New",
@@ -649,6 +634,7 @@ fun HomeAndBrowserScreen(
                                 }
                             }
 
+                            // 2. Sort
                             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                                 DockNavItem(
                                     label = "Sort",
@@ -681,6 +667,26 @@ fun HomeAndBrowserScreen(
                                 }
                             }
 
+                            // 3. HOME (Center button! Elevated thumb-friendly pill)
+                            CenterHomeNavItem(
+                                active = st.homeMode,
+                                onClick = { viewModel.showHome() },
+                                modifier = Modifier.weight(1.15f).testTag("nav_home")
+                            )
+
+                            // 4. Files (Directly on the right of Home!)
+                            DockNavItem(
+                                label = "Files",
+                                iconRes = R.drawable.ic_allfiles_w,
+                                active = !st.homeMode && st.categoryMode == null,
+                                onClick = {
+                                    if (st.homeMode || st.categoryMode != null) viewModel.openDir(st.homeDir)
+                                    else viewModel.refreshCurrentDir()
+                                },
+                                modifier = Modifier.weight(1f).testTag("nav_files")
+                            )
+
+                            // 5. Menu
                             DockNavItem(
                                 label = "Menu",
                                 iconRes = R.drawable.ic_menu_w,
@@ -705,25 +711,29 @@ fun HomeAndBrowserScreen(
                         rootActive = st.rootAvailable,
                         shizukuReady = shizukuStatus.serviceBound,
                         onOpenDir = { viewModel.openDir(it) },
-                        onOpenRecent = { viewModel.showRecent() },
-                        onOpenApps = {
-                            val count = try {
-                                ctx.packageManager.getInstalledApplications(0).size
-                            } catch (_: Exception) {
-                                0
-                            }
-                            viewModel.showToast("Installed apps: $count")
-                        },
+                        onOpenCategory = { viewModel.openCategory(it) },
+                        onOpenApps = { showAppsSheet = true },
                         onOpenData = { viewModel.openAndroidData() },
                         onOpenObb = { viewModel.openAndroidObb() },
-                        onOpenRootManager = { viewModel.setShowRootManagerDialog(true) },
+                        onOpenRootDir = { viewModel.openRootDir() },
                         onNoDisk = { viewModel.showToast("No external disk found") },
                         onOpenSend = { onNavigateToSend(emptyList()) },
                         onOpenReceive = onNavigateToReceive
                     )
                 } else {
-                    FileBrowserContent(
-                        entries = st.entries,
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val cat = st.categoryMode
+                        if (cat != null) {
+                            CategoryHeaderPill(
+                                category = cat,
+                                count = st.entries.size,
+                                onRefresh = { viewModel.openCategory(cat) },
+                                onClose = { viewModel.showHome() }
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            FileBrowserContent(
+                                entries = st.entries,
                         entryMeta = st.entryMeta,
                         selectedPaths = st.selectedPaths,
                         selectionMode = st.selectionMode,
@@ -794,6 +804,8 @@ fun HomeAndBrowserScreen(
             }
         }
     }
+}
+}
 
     // ---------- Bottom Sheets & Dialogs ----------
 
@@ -820,6 +832,8 @@ fun HomeAndBrowserScreen(
             onOpenAndroidObb = { viewModel.openAndroidObb() },
             onStorageInfo = { viewModel.showStorageInfo() },
             onAbout = { viewModel.setShowAbout(true) },
+            onFeatures = { showFeaturesDialog = true },
+            onBugReport = { sendBugReportEmail(ctx) },
             onStorageAccess = { openAllFilesSettings() },
             onDebugLog = { viewModel.openDebugLog() },
             onSendFolder = { onNavigateToSend(listOf(st.currentDir.absolutePath)) },
@@ -955,6 +969,14 @@ fun HomeAndBrowserScreen(
         )
     }
 
+    if (showAppsSheet) {
+        AppsManagerSheet(
+            onDismiss = { showAppsSheet = false },
+            onInspectApk = { onOpenApk(it.absolutePath, it.name) },
+            onToast = { viewModel.showToast(it) }
+        )
+    }
+
     if (st.showRootManagerDialog) {
         RootManagerDialog(
             rootEnabled = st.rootEnabled,
@@ -1072,6 +1094,10 @@ fun HomeAndBrowserScreen(
         )
     }
 
+    if (showFeaturesDialog) {
+        FeaturesDialog(onDismiss = { showFeaturesDialog = false })
+    }
+
     st.storageInfoText?.let { info ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissStorageInfo() },
@@ -1144,5 +1170,132 @@ private fun DockNavItem(
             color = tint,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun CenterHomeNavItem(
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = LocalCryndalColors.current
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(if (active) c.teal else c.teal.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_home_w),
+                contentDescription = "Home",
+                tint = if (active) Color.White else c.teal,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Home",
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) c.teal else c.textSecondary,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun CategoryHeaderPill(
+    category: MediaCategory,
+    count: Int,
+    onRefresh: () -> Unit,
+    onClose: () -> Unit
+) {
+    val c = LocalCryndalColors.current
+    Surface(
+        color = c.card,
+        border = androidx.compose.foundation.BorderStroke(1.dp, c.divider),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(c.teal.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(
+                        when (category) {
+                            MediaCategory.AUDIO -> R.drawable.ic_music_w
+                            MediaCategory.VIDEO -> R.drawable.ic_video_w
+                            MediaCategory.IMAGE -> R.drawable.ic_image_w
+                            MediaCategory.DOC -> R.drawable.ic_doc_w
+                            MediaCategory.RECENT -> R.drawable.ic_clock_w
+                        }
+                    ),
+                    contentDescription = category.label,
+                    tint = c.teal,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${category.label} across All Storage & SD Card",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$count items found",
+                    fontSize = 11.sp,
+                    color = c.textSecondary
+                )
+            }
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_refresh_w),
+                    contentDescription = "Refresh",
+                    tint = c.teal,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_close_w),
+                    contentDescription = "Close",
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }

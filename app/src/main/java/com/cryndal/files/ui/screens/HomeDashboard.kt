@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cryndal.files.R
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.MediaCategory
 import com.cryndal.files.ui.theme.LocalCryndalColors
 import com.cryndal.files.viewmodel.HomeStats
 import java.io.File
@@ -63,11 +64,11 @@ fun HomeDashboard(
     rootActive: Boolean,
     shizukuReady: Boolean,
     onOpenDir: (File) -> Unit,
-    onOpenRecent: () -> Unit,
+    onOpenCategory: (MediaCategory) -> Unit,
     onOpenApps: () -> Unit,
     onOpenData: () -> Unit,
     onOpenObb: () -> Unit,
-    onOpenRootManager: () -> Unit,
+    onOpenRootDir: () -> Unit,
     onNoDisk: () -> Unit,
     onOpenSend: () -> Unit,
     onOpenReceive: () -> Unit,
@@ -131,7 +132,7 @@ fun HomeDashboard(
                 sub = stats.audioSub,
                 iconRes = R.drawable.ic_music_w,
                 iconBg = c.orange,
-                onClick = { onOpenDir(FileUtils.publicDir(android.os.Environment.DIRECTORY_MUSIC)) },
+                onClick = { onOpenCategory(MediaCategory.AUDIO) },
                 modifier = Modifier.weight(1f).testTag("tile_audio")
             )
             CategoryTile(
@@ -139,7 +140,7 @@ fun HomeDashboard(
                 sub = stats.docSub,
                 iconRes = R.drawable.ic_doc_w,
                 iconBg = c.beige,
-                onClick = { onOpenDir(FileUtils.publicDir(android.os.Environment.DIRECTORY_DOCUMENTS)) },
+                onClick = { onOpenCategory(MediaCategory.DOC) },
                 modifier = Modifier.weight(1f).testTag("tile_document")
             )
         }
@@ -153,7 +154,7 @@ fun HomeDashboard(
                 sub = stats.imageSub,
                 iconRes = R.drawable.ic_image_w,
                 iconBg = c.teal,
-                onClick = { onOpenDir(FileUtils.publicDir(android.os.Environment.DIRECTORY_PICTURES)) },
+                onClick = { onOpenCategory(MediaCategory.IMAGE) },
                 modifier = Modifier.weight(1f).testTag("tile_image")
             )
             CategoryTile(
@@ -161,7 +162,7 @@ fun HomeDashboard(
                 sub = stats.recentSub,
                 iconRes = R.drawable.ic_clock_w,
                 iconBg = c.green,
-                onClick = onOpenRecent,
+                onClick = { onOpenCategory(MediaCategory.RECENT) },
                 modifier = Modifier.weight(1f).testTag("tile_recent")
             )
             CategoryTile(
@@ -169,7 +170,7 @@ fun HomeDashboard(
                 sub = stats.videoSub,
                 iconRes = R.drawable.ic_video_w,
                 iconBg = c.red,
-                onClick = { onOpenDir(FileUtils.publicDir(android.os.Environment.DIRECTORY_MOVIES)) },
+                onClick = { onOpenCategory(MediaCategory.VIDEO) },
                 modifier = Modifier.weight(1f).testTag("tile_video")
             )
         }
@@ -222,11 +223,11 @@ fun HomeDashboard(
             )
             CompactShortcutCard(
                 title = "Root Manager",
-                sub = if (rootActive) "Active (uid=0)" else "Inspect / Mount",
+                sub = if (rootActive) "Root / directory" else "Browse Root (/)",
                 badgeColor = if (rootActive) c.teal else c.grayBlue,
                 iconRes = R.drawable.ic_hash_w,
                 iconBg = if (rootActive) c.red else c.grayBlue,
-                onClick = onOpenRootManager,
+                onClick = onOpenRootDir,
                 modifier = Modifier.weight(1f).testTag("card_root_manager")
             )
         }

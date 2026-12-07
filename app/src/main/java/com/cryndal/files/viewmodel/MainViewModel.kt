@@ -21,6 +21,8 @@ import androidx.lifecycle.viewModelScope
 import com.cryndal.files.data.Dbg
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.MediaCategory
+import com.cryndal.files.data.MediaCategoryScanner
 import com.cryndal.files.data.MountInfo
 import com.cryndal.files.data.PrivilegedEntry
 import com.cryndal.files.data.PrivilegedFs
@@ -62,6 +64,7 @@ data class HomeStats(
 
 data class MainUiState(
     val homeMode: Boolean = true,
+    val categoryMode: MediaCategory? = null,
     val currentDir: File = FileUtils.defaultHomeDir(),
     val homeDir: File = FileUtils.defaultHomeDir(),
     val entries: List<File> = emptyList(),
@@ -290,6 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 homeMode = true,
+                categoryMode = null,
                 selectionMode = false,
                 selectedPaths = emptySet(),
                 searchMode = false,
@@ -301,6 +305,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshHomeStats()
+    }
+
+    fun openRootDir() {
+        openDir(File("/"))
+    }
+
+    fun openCategory(category: MediaCategory) {
+        val cached = MediaCategoryScanner.getCached(ctx, category)
+        _state.update {
+            it.copy(
+                homeMode = false,
+                categoryMode = category,
+                searchMode = false,
+                searchBannerText = "",
+                selectionMode = false,
+                selectedPaths = emptySet(),
+                entries = cached ?: emptyList(),
+                topTitle = category.label,
+                topSub = if (cached != null) "${cached.size} items" else "Scanning all storage...",
+                crumbTitle = "Categories > ${category.label}",
+                mountInfo = null,
+                privilegedAccessHint = null
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val scanned = MediaCategoryScanner.scanCategory(ctx, category)
+            withContext(Dispatchers.Main) {
+                if (_state.value.categoryMode == category) {
+                    _state.update {
+                        it.copy(
+                            entries = scanned,
+                            topSub = "${scanned.size} items"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun openDir(dir: File?) {
@@ -346,6 +388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 homeMode = false,
+                categoryMode = null,
                 currentDir = target,
                 searchMode = false,
                 searchBannerText = "",
@@ -369,12 +412,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
         if (st.homeMode) return false
-        val parent = st.currentDir.parentFile
-        if (parent != null && st.currentDir.absolutePath != "/") {
-            loadDir(parent)
-        } else {
+
+        // 1) If inside a media category (Audio, Video, etc.), pressing back returns directly to Home!
+        if (st.categoryMode != null) {
             showHome()
+            return true
         }
+
+        val curPath = st.currentDir.absolutePath
+        val homePath = homeDir.absolutePath
+        val diskPath = st.homeStats.diskPath
+
+        // 2) If at internal storage root (/storage/emulated/0), SD card root, or root "/", pressing back returns directly to Home!
+        if (curPath == homePath ||
+            curPath == "/storage/emulated/0" ||
+            curPath == "/sdcard" ||
+            curPath == "/" ||
+            (diskPath != null && curPath == diskPath)
+        ) {
+            showHome()
+            return true
+        }
+
+        val parent = st.currentDir.parentFile
+        if (parent == null) {
+            showHome()
+            return true
+        }
+
+        val parentPath = parent.absolutePath
+        // 3) Avoid navigating into intermediate Android system mount roots (/storage/emulated, /storage, /mnt)
+        if (parentPath == "/storage/emulated" || parentPath == "/storage" || parentPath == "/mnt") {
+            showHome()
+            return true
+        }
+
+        loadDir(parent)
         return true
     }
 
@@ -382,6 +455,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val st = _state.value
         if (st.homeMode) {
             refreshHomeStats()
+            return
+        }
+        if (st.categoryMode != null) {
+            openCategory(st.categoryMode)
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -913,7 +990,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (manual) _state.update { it.copy(busyMessage = "Checking for updates…") }
         viewModelScope.launch {
             val info = UpdateChecker.check(ctx)
-            _state.update { it.copy(busyMessage = null) }
+            if (manual) _state.update { it.copy(busyMessage = null) }
             if (info == null) {
                 if (manual) {
                     showToast("You have the latest version (${UpdateChecker.currentVersion(ctx)})")

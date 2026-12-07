@@ -7,6 +7,7 @@
  */
 package com.cryndal.files
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,11 +15,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.cryndal.files.share.ShareIntakeHelper
+import com.cryndal.files.share.ShareQueuedItem
 import com.cryndal.files.ui.navigation.AppRoute
 import com.cryndal.files.ui.screens.ApkViewerScreen
 import com.cryndal.files.ui.screens.HomeAndBrowserScreen
@@ -30,17 +34,39 @@ import com.cryndal.files.ui.screens.TextViewerScreen
 import com.cryndal.files.ui.screens.ZipViewerScreen
 import com.cryndal.files.ui.theme.CryndalFilesTheme
 import com.cryndal.files.viewmodel.MainViewModel
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class MainActivity : ComponentActivity() {
+
+    private val shareJson = Json { ignoreUnknownKeys = true }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingShareIntent(intent)
+
         setContent {
             val mainViewModel: MainViewModel = viewModel()
             val mainState by mainViewModel.state.collectAsStateWithLifecycle()
+            val externalShareNonce by ShareIntakeHelper.pendingExternalNonce.collectAsStateWithLifecycle()
 
             CryndalFilesTheme(themeMode = mainState.themeMode) {
                 val navController = rememberNavController()
+
+                // Auto-open SendScreen whenever another app shares files/media/APKs/text into Cryndal Share
+                LaunchedEffect(externalShareNonce) {
+                    if (externalShareNonce > 0L && ShareIntakeHelper.pendingExternalItems.value.isNotEmpty()) {
+                        val currentRoute = navController.currentBackStackEntry?.destination?.route.orEmpty()
+                        if (!currentRoute.contains("AppRoute.Send")) {
+                            navController.navigate(AppRoute.Send(intakeNonce = externalShareNonce)) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
+
                 NavHost(
                     navController = navController,
                     startDestination = AppRoute.HomeBrowser
@@ -71,19 +97,33 @@ class MainActivity : ComponentActivity() {
 
                     composable<AppRoute.Send> { backStackEntry ->
                         val route = backStackEntry.toRoute<AppRoute.Send>()
-                        val pickedPaths by backStackEntry.savedStateHandle
-                            .getStateFlow<ArrayList<String>?>("picked_paths", null)
+                        val pickedJson by backStackEntry.savedStateHandle
+                            .getStateFlow<String?>("picked_items_json", null)
                             .collectAsStateWithLifecycle()
+
+                        val pickedItems = pickedJson?.let { raw ->
+                            try {
+                                shareJson.decodeFromString<List<ShareQueuedItem>>(raw)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
 
                         SendScreen(
                             initialPaths = route.initialPaths,
-                            pickedPathsResult = pickedPaths,
+                            intakeNonce = maxOf(route.intakeNonce, externalShareNonce),
+                            pickedItemsResult = pickedItems,
                             onClearPickedResult = {
-                                backStackEntry.savedStateHandle["picked_paths"] = null
+                                backStackEntry.savedStateHandle["picked_items_json"] = null
                             },
                             onBack = { navController.popBackStack() },
-                            onPickFiles = { preselected ->
-                                navController.navigate(AppRoute.PickFiles(preselected))
+                            onPickItems = { preselected ->
+                                val json = try {
+                                    shareJson.encodeToString(preselected)
+                                } catch (_: Throwable) {
+                                    "[]"
+                                }
+                                navController.navigate(AppRoute.PickFiles(preselectedJson = json))
                             }
                         )
                     }
@@ -96,13 +136,23 @@ class MainActivity : ComponentActivity() {
 
                     composable<AppRoute.PickFiles> { backStackEntry ->
                         val route = backStackEntry.toRoute<AppRoute.PickFiles>()
+                        val preselected = try {
+                            shareJson.decodeFromString<List<ShareQueuedItem>>(route.preselectedJson)
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
                         PickFilesScreen(
-                            preselectedPaths = route.preselectedPaths,
+                            preselectedItems = preselected,
                             onBack = { navController.popBackStack() },
                             onDone = { selected ->
+                                val json = try {
+                                    shareJson.encodeToString(selected)
+                                } catch (_: Throwable) {
+                                    "[]"
+                                }
                                 navController.previousBackStackEntry?.savedStateHandle?.set(
-                                    "picked_paths",
-                                    ArrayList(selected)
+                                    "picked_items_json",
+                                    json
                                 )
                                 navController.popBackStack()
                             }
@@ -161,6 +211,20 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (ShareIntakeHelper.isShareIntent(intent)) {
+            lifecycleScope.launch {
+                ShareIntakeHelper.ingestIntent(applicationContext, intent)
             }
         }
     }

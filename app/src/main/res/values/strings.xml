@@ -8,4 +8,5 @@
 -->
 <resources>
     <string name="app_name">Cryndal Files</string>
+    <string name="share_target_label">Cryndal Share</string>
 </resources>

@@ -7,12 +7,18 @@
  */
 package com.cryndal.files.ui.screens
 
+import android.graphics.Bitmap
 import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,19 +32,28 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +62,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cryndal.files.R
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.share.InstalledAppEntry
+import com.cryndal.files.share.InstalledAppsHelper
+import com.cryndal.files.share.ShareItemKind
+import com.cryndal.files.share.ShareQueuedItem
 import com.cryndal.files.ui.components.CryndalTopBar
 import com.cryndal.files.ui.components.FileThumbnail
 import com.cryndal.files.ui.components.PillButton
@@ -58,130 +77,420 @@ import java.io.File
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PickFilesScreen(
-    preselectedPaths: List<String>,
+    preselectedItems: List<ShareQueuedItem>,
     onBack: () -> Unit,
-    onDone: (List<String>) -> Unit
+    onDone: (List<ShareQueuedItem>) -> Unit
 ) {
     val c = LocalCryndalColors.current
+    val ctx = LocalContext.current
     val storageRoot = remember {
         Environment.getExternalStorageDirectory()?.takeIf { it.exists() }
             ?: File("/storage/emulated/0")
     }
+
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Files, 1=Apps
     var currentDir by remember { mutableStateOf(storageRoot) }
-    var entries by remember { mutableStateOf<List<File>>(emptyList()) }
-    val picked = remember {
-        mutableStateListOf<String>().apply { addAll(preselectedPaths) }
+    var searchQuery by remember { mutableStateOf("") }
+    var fileEntries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var appsLoading by remember { mutableStateOf(false) }
+    var showSystemApps by remember { mutableStateOf(false) }
+    var installedApps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
+
+    val selectedMap = remember {
+        mutableStateMapOf<String, ShareQueuedItem>().apply {
+            preselectedItems.forEach { put(it.id, it) }
+        }
     }
 
-    LaunchedEffect(currentDir) {
-        entries = withContext(Dispatchers.IO) {
+    LaunchedEffect(currentDir, searchQuery) {
+        fileEntries = withContext(Dispatchers.IO) {
             val kids = currentDir.listFiles()?.toList() ?: emptyList()
-            kids.sortedWith { a, b ->
-                if (a.isDirectory != b.isDirectory) if (a.isDirectory) -1 else 1
-                else a.name.compareTo(b.name, ignoreCase = true)
+            val q = searchQuery.trim()
+            kids.filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) }
+                .sortedWith { a, b ->
+                    if (a.isDirectory != b.isDirectory) if (a.isDirectory) -1 else 1
+                    else a.name.compareTo(b.name, ignoreCase = true)
+                }
+        }
+    }
+
+    LaunchedEffect(activeTab, showSystemApps) {
+        if (activeTab == 1) {
+            appsLoading = true
+            installedApps = withContext(Dispatchers.IO) {
+                InstalledAppsHelper.listInstalledApps(ctx, includeSystem = showSystemApps)
             }
+            appsLoading = false
         }
     }
 
     BackHandler {
-        val parent = currentDir.parentFile
-        if (currentDir.absolutePath != storageRoot.absolutePath && parent != null && parent.canRead()) {
-            currentDir = parent
+        if (activeTab == 0) {
+            val parent = currentDir.parentFile
+            if (currentDir.absolutePath != storageRoot.absolutePath && parent != null && parent.canRead()) {
+                currentDir = parent
+            } else {
+                onBack()
+            }
         } else {
             onBack()
         }
     }
 
-    fun toggle(f: File) {
-        val path = f.absolutePath
-        if (path in picked) picked.remove(path) else picked.add(path)
+    fun toggleFile(f: File) {
+        val id = if (f.isDirectory) "dir:${f.absolutePath}" else "file:${f.absolutePath}"
+        if (selectedMap.containsKey(id)) {
+            selectedMap.remove(id)
+        } else {
+            selectedMap[id] = ShareQueuedItem(
+                id = id,
+                displayName = f.name,
+                sendFileName = if (f.isDirectory) "${f.name}.zip" else f.name,
+                path = f.absolutePath,
+                sizeBytes = if (f.isDirectory) 0L else f.length(),
+                kind = if (f.isDirectory) ShareItemKind.FOLDER else ShareItemKind.FILE
+            )
+        }
     }
 
-    val doneLabel = if (picked.isEmpty()) "Done" else "Done (${picked.size})"
+    fun toggleApp(app: InstalledAppEntry) {
+        val item = app.toShareItem()
+        if (selectedMap.containsKey(item.id)) {
+            selectedMap.remove(item.id)
+        } else {
+            selectedMap[item.id] = item
+        }
+    }
+
+    val doneLabel = if (selectedMap.isEmpty()) "Done" else "Done (${selectedMap.size})"
 
     Scaffold(
         containerColor = c.bg,
         topBar = {
             Column(modifier = Modifier.statusBarsPadding().background(c.bg)) {
                 CryndalTopBar(
-                    title = "Choose files",
+                    title = "Select Files & Apps",
                     onBack = onBack,
                     rightAction = {
                         PillButton(
                             label = doneLabel,
                             color = c.teal,
-                            onClick = { onDone(picked.toList()) },
+                            onClick = { onDone(selectedMap.values.toList()) },
                             modifier = Modifier.testTag("pick_done_button")
                         )
                     }
                 )
-                Text(
-                    text = currentDir.absolutePath,
-                    fontSize = 12.sp,
-                    color = c.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.StartEllipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
-                )
-            }
-        }
-    ) { paddingValues ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .navigationBarsPadding()
-        ) {
-            items(entries, key = { it.absolutePath }) { f ->
-                val isPicked = f.absolutePath in picked
+
+                // Files / Installed Apps tab switcher
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (isPicked) c.cardSel else Color.Transparent)
-                        .combinedClickable(
-                            onClick = {
-                                if (f.isDirectory) currentDir = f else toggle(f)
-                            },
-                            onLongClick = {
-                                if (f.isDirectory) toggle(f)
-                            }
-                        )
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FileThumbnail(file = f, size = 36.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    val tabs = listOf("Files & Folders", "Installed Apps")
+                    tabs.forEachIndexed { idx, label ->
+                        val active = activeTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) c.teal else c.card)
+                                .border(1.dp, if (active) c.teal else c.divider, RoundedCornerShape(14.dp))
+                                .clickable { activeTab = idx }
+                                .testTag("pick_tab_$idx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) Color.White else c.textPrimary
+                            )
+                        }
+                    }
+                }
+
+                // Search bar
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
                         Text(
-                            text = f.name,
-                            fontSize = 15.sp,
-                            fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Normal,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            if (activeTab == 0) "Filter files in this folder…" else "Search installed apps…",
+                            fontSize = 13.sp
                         )
-                        Spacer(Modifier.height(2.dp))
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .testTag("pick_search_input")
+                )
+
+                if (activeTab == 0) {
+                    // Quick folder shortcuts
+                    val quickDirs = remember(storageRoot) {
+                        listOf(
+                            "Storage" to storageRoot,
+                            "Downloads" to File(storageRoot, "Download"),
+                            "DCIM" to File(storageRoot, "DCIM"),
+                            "Pictures" to File(storageRoot, "Pictures"),
+                            "Documents" to File(storageRoot, "Documents"),
+                            "Music" to File(storageRoot, "Music")
+                        ).filter { it.second.exists() }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickDirs.forEach { (label, dir) ->
+                            val isHere = currentDir.absolutePath == dir.absolutePath
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isHere) c.teal.copy(alpha = 0.16f) else c.card)
+                                    .border(1.dp, if (isHere) c.teal else c.divider, RoundedCornerShape(10.dp))
+                                    .clickable { currentDir = dir }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isHere) c.teal else c.textPrimary
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = currentDir.absolutePath,
+                        fontSize = 11.sp,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.StartEllipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = if (f.isDirectory) {
-                                "Folder - tap to open, hold to pick"
-                            } else {
-                                FileUtils.formatSize(f.length())
-                            },
+                            text = "${installedApps.size} apps • Tap any app to share its APK",
                             fontSize = 12.sp,
                             color = c.textSecondary,
-                            maxLines = 1
+                            modifier = Modifier.weight(1f)
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (showSystemApps) c.teal.copy(alpha = 0.16f) else c.card)
+                                .border(1.dp, if (showSystemApps) c.teal else c.divider, RoundedCornerShape(10.dp))
+                                .clickable { showSystemApps = !showSystemApps }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("toggle_system_apps")
+                        ) {
+                            Text(
+                                text = if (showSystemApps) "System: ON" else "System: OFF",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (showSystemApps) c.teal else c.textSecondary
+                            )
+                        }
                     }
-                    if (isPicked) {
-                        Spacer(Modifier.width(8.dp))
-                        Image(
-                            painter = painterResource(R.drawable.ic_check),
-                            contentDescription = "Selected",
-                            colorFilter = ColorFilter.tint(c.teal),
-                            modifier = Modifier.size(20.dp)
-                        )
+                }
+            }
+        }
+    ) { paddingValues ->
+        if (activeTab == 0) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+                    .navigationBarsPadding()
+            ) {
+                items(fileEntries, key = { it.absolutePath }) { f ->
+                    val id = if (f.isDirectory) "dir:${f.absolutePath}" else "file:${f.absolutePath}"
+                    val isPicked = selectedMap.containsKey(id)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 3.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isPicked) c.cardSel else c.card)
+                            .border(
+                                1.dp,
+                                if (isPicked) c.teal else c.divider.copy(alpha = 0.45f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    if (f.isDirectory) {
+                                        searchQuery = ""
+                                        currentDir = f
+                                    } else {
+                                        toggleFile(f)
+                                    }
+                                },
+                                onLongClick = { toggleFile(f) }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FileThumbnail(file = f, size = 38.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = f.name,
+                                fontSize = 14.sp,
+                                fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (f.isDirectory) {
+                                    "Folder • tap to open, hold to select"
+                                } else {
+                                    FileUtils.formatSize(f.length())
+                                },
+                                fontSize = 12.sp,
+                                color = c.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                        if (isPicked) {
+                            Spacer(Modifier.width(8.dp))
+                            Image(
+                                painter = painterResource(R.drawable.ic_check),
+                                contentDescription = "Selected",
+                                colorFilter = ColorFilter.tint(c.teal),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            val filteredApps = remember(installedApps, searchQuery) {
+                val q = searchQuery.trim()
+                if (q.isEmpty()) installedApps
+                else installedApps.filter {
+                    it.label.contains(q, ignoreCase = true) ||
+                        it.packageName.contains(q, ignoreCase = true)
+                }
+            }
+            if (appsLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(paddingValues),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = c.teal)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(paddingValues)
+                        .navigationBarsPadding()
+                ) {
+                    items(filteredApps, key = { it.packageName }) { app ->
+                        val itemId = "app:${app.packageName}"
+                        val isPicked = selectedMap.containsKey(itemId)
+                        var iconBmp by remember(app.packageName) { mutableStateOf<Bitmap?>(null) }
+                        LaunchedEffect(app.packageName) {
+                            iconBmp = withContext(Dispatchers.IO) {
+                                InstalledAppsHelper.getAppIcon(ctx, app.packageName)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 3.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isPicked) c.cardSel else c.card)
+                                .border(
+                                    1.dp,
+                                    if (isPicked) c.teal else c.divider.copy(alpha = 0.45f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { toggleApp(app) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val bmp = iconBmp
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = app.label,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_apk),
+                                    contentDescription = app.label,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = app.label,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
+                                        color = c.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (app.splitApkPaths.isNotEmpty()) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "APKS",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.blue,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(c.blue.copy(alpha = 0.14f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "v${app.versionName} • ${FileUtils.formatSize(app.totalSizeBytes)}",
+                                    fontSize = 12.sp,
+                                    color = c.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                            if (isPicked) {
+                                Spacer(Modifier.width(8.dp))
+                                Image(
+                                    painter = painterResource(R.drawable.ic_check),
+                                    contentDescription = "Selected",
+                                    colorFilter = ColorFilter.tint(c.teal),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
