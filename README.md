@@ -50,13 +50,17 @@ only outside request is the update check against GitHub.
 
 ## Screenshots
 
-| Home | Bookmarks | Send |
+| Home | File browser | Menu |
 | --- | --- | --- |
-| <img src="screenshots/1-home.png" width="220" alt="Home screen with storage, categories and shortcuts"> | <img src="screenshots/2-bookmarks.png" width="220" alt="Bookmarks drawer"> | <img src="screenshots/3-send.png" width="220" alt="Send screen with Wi-Fi Direct, Wi-Fi and Browser"> |
+| <img src="screenshots/1-home.png" width="220" alt="Home screen with storage cards, categories and Send/Receive shortcuts"> | <img src="screenshots/2-files.png" width="220" alt="File browser showing folders in internal storage"> | <img src="screenshots/3-menu.png" width="220" alt="Menu with sort, theme, root manager, Android/data and Android/obb"> |
 
-| Receive | About | Sent |
+| Send | Receive | Archive |
 | --- | --- | --- |
-| <img src="screenshots/4-receive.png" width="220" alt="Receive screen showing this phone's name and addresses"> | <img src="screenshots/5-about.png" width="220" alt="About dialog"> | <img src="screenshots/6-send.png" width="220" alt="Sent screen pairing two phones over Wi-Fi Direct"> |
+| <img src="screenshots/4-send.png" width="220" alt="Turbo Share screen scanning for a nearby phone"> | <img src="screenshots/5-receive.png" width="220" alt="Receive screen ready for a transfer"> | <img src="screenshots/6-archive.png" width="220" alt="Zip file actions: view contents, extract here, extract to folder"> |
+
+| Code editor | About | Features |
+| --- | --- | --- |
+| <img src="screenshots/7-editor.png" width="220" alt="Code editor with XML syntax colouring and find and replace"> | <img src="screenshots/8-about.png" width="220" alt="About dialog with the copyright, licence and contact links"> | <img src="screenshots/9-features.png" width="220" alt="In-app feature list: root, Shizuku, transfer, editor, archives"> |
 
 ## Features
 
