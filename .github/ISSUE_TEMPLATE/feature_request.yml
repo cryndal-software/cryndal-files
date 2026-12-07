@@ -1,0 +1,34 @@
+# Copyright (c) 2026 Cryndal Software
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Feature Request
+description: Propose a new tool, format, sharing improvement, or enhancement for Cryndal Files
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea that fits Cryndal Files' lightweight, privacy-first philosophy? Share it below!
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like to see added or improved?
+      placeholder: Describe the feature clearly and concisely.
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Why is it useful?
+      placeholder: Explain the workflow or problem this feature solves.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional Context (Optional)
+      placeholder: Any UI ideas, protocols, or Android API considerations.

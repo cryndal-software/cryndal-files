@@ -1,195 +1,257 @@
+<!--
+  Copyright (c) 2026 Cryndal Software
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
 <p align="center">
-  <img src="screenshots/icon.png" width="112" alt="Cryndal Files icon">
+  <img src="screenshots/icon.png" width="116" alt="Cryndal Files logo">
 </p>
 
 <h1 align="center">Cryndal Files</h1>
 
-<p align="center">A fast, simple file manager for Android with offline file transfer built in — written in Kotlin and Jetpack Compose.</p>
-
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-00897B" alt="License: MPL-2.0"></a>
-  <img src="https://img.shields.io/badge/Android-5.0%2B-3DDC84" alt="Android 5.0+">
-  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-5C6BC0" alt="Kotlin and Jetpack Compose">
-  <img src="https://img.shields.io/badge/version-2.0-F57C00" alt="Version 2.0">
+  <strong>A fast, ~2.3 MB open-source Android file manager with offline TurboShare v3, Root &amp; Shizuku access, a 15+ language Code Editor, 10-format Archive Suite, and APK Inspector.</strong>
 </p>
 
-<p align="center"><a href="https://cryndal.pages.dev/">All Cryndal apps, in one place: cryndal.pages.dev</a></p>
+<p align="center">
+  <a href="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml"><img src="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml/badge.svg" alt="Build APK"></a>
+  <img src="https://img.shields.io/badge/version-2.0-00897B?style=flat-square" alt="Version 2.0">
+  <img src="https://img.shields.io/badge/Android-5.0%2B%20(API%2021--36)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 5.0+ (API 21-36)">
+  <img src="https://img.shields.io/badge/APK-~2.3%20MB-0288D1?style=flat-square" alt="APK ~2.3 MB">
+  <img src="https://img.shields.io/badge/Kotlin%20%2B%20Compose-Material%203-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-00897B?style=flat-square" alt="License: MPL-2.0"></a>
+</p>
 
-Cryndal Files does the everyday things: browse storage, move files around,
-unzip an archive, find something you saved last week. It also copies files
-between two phones with no router, no internet and no account: Wi-Fi Direct,
-the same Wi-Fi network, or a plain link you open in a PC browser.
+<p align="center">
+  <a href="#highlights">Highlights</a> •
+  <a href="#screenshots">Screenshots</a> •
+  <a href="#features">Features</a> •
+  <a href="#turboshare-v3">TurboShare v3</a> •
+  <a href="#tech-stack">Tech Stack</a> •
+  <a href="#permissions">Permissions</a> •
+  <a href="#build--test">Build &amp; Test</a> •
+  <a href="#support--credits">Support</a>
+</p>
 
-No ads, no analytics, no cloud.
+<p align="center">
+  <a href="https://cryndal.pages.dev"><strong>🌐 cryndal.pages.dev</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/cryndal-software/cryndal-files/releases"><strong>📦 Releases</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/cryndal-software"><strong>🏢 Cryndal Software</strong></a>
+</p>
+
+---
+
+**Cryndal Files** combines everyday file management with power-user tools in a featherweight **~2.3 MB** APK — **zero ads, zero analytics, zero trackers, and zero bloat**.
+
+Built cleanly in **Kotlin** and **Jetpack Compose (Material 3)**, it runs smoothly from **Android 5.0 (API 21)** all the way up to **Android 16 (API 36)**, offering everything from offline Wi-Fi Direct / Hotspot QR file sharing to **Root** filesystem remounting, **Shizuku** `Android/data` &amp; `Android/obb` browsing, a multi-language syntax-highlighted **Code Editor**, **10-format Archive Suite**, and **APK Manifest &amp; Certificate Inspector**.
+
+---
 
 ## Highlights
 
-**Send a folder to the phone next to you.** Wi-Fi Direct pairs two phones with
-no router and no internet. On one Wi-Fi network both phones find each other by
-name. Or start the browser mode, scan the QR code, and pull the files from a PC.
-Folders are zipped on the fly, the receiver accepts before anything is written,
-and an existing name gets a number instead of being overwritten.
+| Capability | What Cryndal Files v2.0 Delivers |
+| --- | --- |
+| ⚡ **Featherweight &amp; Fast** | **~2.3 MB** R8-minified release APK • Android 5.0–16 support • Light, Dark &amp; System themes |
+| 📡 **TurboShare v3 (`CSH3`)** | **No Bluetooth needed** — offline transfers via Wi-Fi Direct, Local Hotspot + Camera2 QR, or PC/iOS Browser Mode |
+| 🛡️ **Root &amp; Shizuku Ready** | Browse `/`, live **R/O ↔ R/W** partition indicator &amp; 1-tap remount, plus Android 11–16 `Android/data` &amp; `obb` bypass |
+| 💻 **Built-in Code Editor** | Syntax highlighting for **15+ languages**, line numbers, Find &amp; Replace, 60-step Undo/Redo, snippet bar |
+| 📦 **10-Format Archive Suite** | Browse, preview &amp; extract `ZIP`, `7Z`, `RAR`, `TAR`, `GZ`, `BZ2`, `XZ` (+ password support &amp; Zip-Slip guard) |
+| 🔍 **APK &amp; App Toolkit** | Deep APK inspector (Manifest, ABI, SHA-256 certs, DEX, permissions) + Installed Apps backup (`.apk` &amp; `.apks`) |
+| 🔒 **100% Private** | No accounts, no telemetry, no ad SDKs — network is used only for user-initiated local shares &amp; GitHub update checks |
 
-**Reach `Android/data` and `Android/obb`.** Scoped storage stops most file
-managers at the door. With Shizuku running, or root, this one walks in: private
-app folders, game OBB files, the system partition, with a real read/write or
-read-only check before it writes.
-
-**Open an APK and read it.** Package name, version, SDK range, permissions,
-components, dex files and the signing certificate, without installing anything.
-Pull the APK out of an installed app, share it, or hand it to the installer.
-
-**Look inside an archive first.** Zip, 7z and RAR open in place, extract to the
-folder you pick, and can be created from a selection or a whole folder.
-
-**A code editor in the file list.** Kotlin, Java, Python, C++, HTML, JS, JSON,
-XML, Markdown and shell, with syntax colouring, line numbers, find and replace.
-
-**2.3 MB, Android 5.0 and up.** No ads, no analytics, no account, no cloud. The
-only outside request is the update check against GitHub.
+---
 
 ## Screenshots
 
-| Home | File browser | Menu |
-| --- | --- | --- |
-| <img src="screenshots/1-home.png" width="220" alt="Home screen with storage cards, categories and Send/Receive shortcuts"> | <img src="screenshots/2-files.png" width="220" alt="File browser showing folders in internal storage"> | <img src="screenshots/3-menu.png" width="220" alt="Menu with sort, theme, root manager, Android/data and Android/obb"> |
+| Home Dashboard | Bookmarks &amp; Quick Access | Send (TurboShare v3) |
+| :---: | :---: | :---: |
+| <img src="screenshots/1-home.png" width="220" alt="Home screen with storage, categories and shortcuts"> | <img src="screenshots/2-bookmarks.png" width="220" alt="Bookmarks drawer"> | <img src="screenshots/3-send.png" width="220" alt="Send screen with Wi-Fi Direct, Wi-Fi Hotspot QR and Browser mode"> |
 
-| Send | Receive | Archive |
-| --- | --- | --- |
-| <img src="screenshots/4-send.png" width="220" alt="Turbo Share screen scanning for a nearby phone"> | <img src="screenshots/5-receive.png" width="220" alt="Receive screen ready for a transfer"> | <img src="screenshots/6-archive.png" width="220" alt="Zip file actions: view contents, extract here, extract to folder"> |
+| Receive &amp; Pairing | About &amp; Links | Live Transfer |
+| :---: | :---: | :---: |
+| <img src="screenshots/4-receive.png" width="220" alt="Receive screen showing device identity and instant QR"> | <img src="screenshots/5-about.png" width="220" alt="About dialog with developer and project links"> | <img src="screenshots/6-send.png" width="220" alt="Active peer-to-peer transfer over Wi-Fi Direct"> |
 
-| Code editor | About | Features |
-| --- | --- | --- |
-| <img src="screenshots/7-editor.png" width="220" alt="Code editor with XML syntax colouring and find and replace"> | <img src="screenshots/8-about.png" width="220" alt="About dialog with the copyright, licence and contact links"> | <img src="screenshots/9-features.png" width="220" alt="In-app feature list: root, Shizuku, transfer, editor, archives"> |
+---
 
 ## Features
 
-### Files and folders
+### 📁 File Manager &amp; Navigation
+- **Unified Storage Explorer:** Browse Internal Storage, external SD cards, `Download`, `DCIM`, `Documents`, and privileged system paths from a clean **Home / Files / Share** bottom bar.
+- **Smart All-Storage Media Scanner:** Dedicated **Apps, Audio, Docs, Images, Videos, and Recent** categories scan both Internal Storage and SD cards with persistent caching and automatic background refresh.
+- **Flexible Views &amp; Sorting:** Toggle **List / Grid** views, show/hide dotfiles, and sort ascending or descending by **Name, Size, Date, or Type**.
+- **Full File Actions:** Create folders/files, Rename, Copy, Move, Share via Android, multi-select batch bar, and a persistent **Clipboard** that stays active across directories.
+- **Integrity &amp; Inspection:** Built-in **MD5 / SHA-256 checksum calculator** with one-tap copy, detailed Properties sheet (path, permissions, size, timestamps), and fast in-folder search.
+- **Custom Bookmarks:** Pin and reorder favorite folders in the quick-access Bookmarks drawer.
 
-- Browse internal storage, the SD card and the whole file system (root
-  entries can be hidden from About).
-- List view and grid view, with size, date and type sorting.
-- Copy, move, rename, delete, create folder, create file, share to other apps.
-- Multi-select with a selection bar, and a clipboard that survives folder
-  changes.
-- Search inside the current folder.
-- Recycle bin for deleted files, so a wrong tap is not the end.
-- Bookmarks, recent files, storage overview and category shortcuts
-  (App, Audio, Document, Image, Recent, Video).
-- Light, dark, or follow the system theme.
+---
 
-### Previews and editors
+### TurboShare v3
+**High-speed offline peer-to-peer file &amp; app sharing — no internet, no mobile data, no router, and no Bluetooth required.**
 
-- Thumbnails for images, larger tiles for pictures and audio.
-- Full-screen image viewer with pinch zoom.
-- Text viewer for logs, notes and config files.
-- Code editor with syntax colouring for Kotlin, Java, Python, C++, HTML, JS,
-  JSON, XML, Markdown and shell, plus find and replace.
-- APK inspector: package name, version, SDK range, permissions, components,
-  dex files and the signing certificate.
-- Unknown files open in the app that can handle them.
+Cryndal Files uses a custom persistent binary TCP protocol (**TurboShare v3 / `CSH3`**) with 512 KB chunked streaming, real-time **CRC32 integrity verification**, live **MB/s speed &amp; ETA**, and non-destructive duplicate handling (files save cleanly to `Download/CryndalShare` with automatic numbering).
 
-### Archives
+| Transfer Mode | How It Works | Best For |
+| --- | --- | --- |
+| **1. Wi-Fi Direct (`P2P + DNS-SD`)** | Discovers nearby Cryndal Files receivers via Wi-Fi P2P service discovery and pairs directly over a high-speed P2P link. | Fast Android-to-Android transfers anywhere without any router or hotspot. |
+| **2. Wi-Fi / Hotspot Link + Scan QR** | Receiver opens an instant `LocalOnlyHotspot` (2.4 / 5 GHz) or LAN listener (`49876`). Sender discovers peers automatically via UDP broadcast or pairs in ~1 second using the built-in **Camera2 + ZXing QR Scanner** (with torch toggle) and socket-bound `WifiNetworkSpecifier`. | Maximum throughput &amp; rock-solid connection when Wi-Fi Direct is busy or across different device vendors. |
+| **3. Browser Mode (Dual QR)** | Starts a local HTTP server (`8098`) generating both a **Wi-Fi Auto-Join QR** and a **Web URL QR** with a responsive mobile/desktop download UI, HTTP `206` range seeking, and instant `/download-all.zip` streaming. | Sending files or folders to **PC, Mac, Linux, or iPhone** without installing anything on the receiving device. |
 
-- Zip, 7z and RAR open and extract, to the current folder or a folder you name.
-- Look inside an archive before extracting anything.
-- Create a zip from a selection or a whole folder.
-- Encrypted archives are listed, not decrypted.
+**Extra Sharing Capabilities:**
+- **Send Installed Apps:** Share single `.apk` files or multi-split **`.apks` bundles** straight from the picker.
+- **System Share Target:** Appears directly in Android's native **Share** sheet (`ACTION_SEND` &amp; `ACTION_SEND_MULTIPLE`) to send content from any other app over TurboShare.
 
-### Apps
+---
 
-- Every installed app with its size, version and package name.
-- Search by app name or package, user apps only with a tap.
-- Sort by name or size.
-- Launch, inspect, share the APK, back it up to Downloads, or uninstall.
+### 🛡️ Root Manager &amp; Shizuku Access
+- **Root Explorer (`/`):** Direct root directory browsing with automatic **Magisk, KernelSU, and APatch** `su` detection.
+- **Live R/O vs R/W Indicator &amp; Remount:** Top bar displays live filesystem mount status (`R/O` or `R/W`) for the active directory; includes a **Root Manager** dialog with one-tap **Mount R/W / Mount R/O** controls.
+- **Privileged File Editing:** Read, edit, copy, move, rename, and delete files across root/system paths when granted superuser access.
+- **`Android/data` &amp; `Android/obb` Bypass (Android 11–16):** Full Scoped Storage access via **Shizuku** (`IShizukuFileService` AIDL `UserService`) with seamless **Root** fallback when Shizuku is inactive.
 
-### Root and Shizuku
+---
 
-- With Shizuku running, `Android/data` and `Android/obb` are browsable and
-  writable without root.
-- With root, the whole file system, system partitions included.
-- Read/write or read-only is detected per mount, and remounting is offered.
+### 💻 Built-in Code &amp; Text Editor
+- **15+ Language Syntax Highlighting:** Kotlin, Java/Groovy/Gradle, Python, JS/TS/JSX/TSX/Vue/Svelte, C/C++/C#, Rust, Go, Dart, XML/HTML/SVG, JSON, CSS/SCSS/Less, SQL, Shell/Dockerfile/Makefile, YAML/TOML/INI/Properties/`.env`, and Markdown.
+- **Developer Ergonomics:** Line-number gutter, Light &amp; Dark editor palettes, **Find &amp; Replace** with match counter, **60-step Undo/Redo**, quick symbol snippet bar (`{ } ( ) [ ] = ; ->`), word-wrap toggle, and `11sp–22sp` font zoom.
+- **Privileged Saving:** Edit config/system files directly inside Root or Shizuku paths with safe temp-cache staging.
 
-### Send and receive
+---
 
-- **Wi-Fi Direct:** two phones find each other and connect directly. No
-  router, no mobile data, no internet.
-- **Same Wi-Fi or hotspot:** both phones on one network. The receiver shows
-  its IP and port; the sender scans the network and lists every phone
-  running Cryndal Files. Manual IP entry covers networks that block discovery.
-- **Browser:** the sending phone starts a small web server with a QR code. Open the shown
-  address on a PC and download the files from the page. Folders are zipped
-  on the fly.
-- QR scanning with the camera starts a transfer in one scan.
-- The receiver accepts an offer before anything is written.
-- Files land in `Download/CryndalShare` on the receiving phone.
-- Live progress on both phones; a file with the same name is never
-  overwritten (it gets a numbered name instead).
+### 📦 Archive Suite &amp; APK Inspector
+- **Browse &amp; Extract 10 Formats:** Open and browse **`ZIP`, `7Z`, `RAR` (v4), `TAR`, `TAR.GZ` (`.tgz`), `TAR.BZ2` (`.tbz2`), `TAR.XZ` (`.txz`), `GZIP`, `BZIP2`, and `XZ`** without full extraction.
+- **Smart Archive Tools:** Search inside archives, preview code/text or images straight from entries, extract single items, unlock password-protected `.zip`/`.7z` files, create `.zip` or `.7z` archives, and stay protected against **Zip-Slip** path traversal.
+- **APK Inspector &amp; Quick Sheet:** Tap any `.apk` to install, browse internal entries (`classes.dex`, `res/`, `assets/`), or inspect full metadata: Package ID, version comparison against installed version, Min/Target SDK, Native ABIs, Zip entry count, signing certificate **Subject &amp; SHA-256**, requested Permissions, Activities, Services, Receivers, and Providers.
+- **Installed Apps Manager:** Search User &amp; System apps, sort by Name or Size, Launch, open Android App Info, inspect APK details, export/backup `.apk` or split `.apks` bundle to `Downloads`, Share, or Uninstall.
 
-### Updates
+---
 
-The app checks GitHub for a newer release in the background on every
-launch. When one exists, a dialog offers to download and install it. The
-download goes to the app cache and opens the system installer; files and
-settings are untouched.
+### 🖼️ Media Viewer, Background Engine &amp; Updates
+- **Pinch-to-Zoom Image Viewer:** Smooth pan, double-tap/pinch zoom, and swipe gallery browsing with EXIF orientation support.
+- **Background Operations (`FileOperationService`):** Large copy, move, compress, and extract jobs run in a foreground service with progress notification, **Run in Background** mini bar, **Keep Screen On** toggle, and instant cancel.
+- **Self-Update &amp; Diagnostics:** Silent background GitHub Releases check on launch (with non-intrusive install prompt that preserves all files/settings), live **Debug Log** viewer, and 1-tap Bug Report prefilled with device specs to `report.cryndal@gmail.com`.
 
-## Build
+---
 
-Built with Gradle (Kotlin DSL), Kotlin, Jetpack Compose, Material 3, and Android Gradle Plugin.
+## Tech Stack
+
+| Layer | Technology |
+| --- | --- |
+| **Language &amp; UI** | Kotlin `2.2.21` • Jetpack Compose (BOM `2025.05.00`) • Material 3 • Edge-to-Edge |
+| **Architecture** | MVVM + StateFlow • Navigation Compose `2.9.0` (type-safe `@Serializable` routes) • Foreground Service |
+| **Privileged I/O** | Rikka Shizuku SDK `13.1.5` (AIDL `UserService`) + Native `su` Root Bridge |
+| **Archives &amp; Media** | Apache Commons Compress `1.28.0` • Tukaani XZ `1.12` • Junrar `8.1.2` • AndroidX ExifInterface |
+| **Sharing &amp; QR** | Custom `CSH3` TCP binary protocol • Wi-Fi Direct + LocalOnlyHotspot + UDP Discovery • Camera2 + ZXing Core `3.5.3` |
+| **Build &amp; Testing** | Android Gradle Plugin `9.1.1` • R8 Shrinker • JUnit 4 + Robolectric `4.14.1` |
+
+---
+
+## Permissions
+
+Cryndal Files follows strict least-privilege practices — sensitive permissions are requested only when you use the feature that needs them:
+
+| Permission | Purpose | When Requested |
+| --- | --- | --- |
+| `MANAGE_EXTERNAL_STORAGE` / Legacy Storage | Browse &amp; manage files across Internal Storage and SD cards | On first browse setup |
+| `NEARBY_WIFI_DEVICES` / `ACCESS_FINE_LOCATION` | Android OS requirement for Wi-Fi Direct &amp; LocalOnlyHotspot discovery | Only when opening **Send / Receive** |
+| `CAMERA` | Scan receiver QR codes directly inside **Send → Scan QR** (100% offline via Camera2 + ZXing) | Only when tapping **Scan QR** |
+| `REQUEST_INSTALL_PACKAGES` | Install `.apk` files or in-app GitHub updates | Only when installing an APK |
+| `POST_NOTIFICATIONS` / `FOREGROUND_SERVICE_DATA_SYNC` | Keep large file operations &amp; transfers running smoothly in background | During background tasks |
+| `INTERNET` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_STATE` | Local Wi-Fi / Browser transfer servers &amp; optional GitHub release check | Local shares &amp; update checks |
+
+---
+
+## Project Structure
+
+```text
+├── .github/
+│   ├── workflows/build.yml                 CI debug & release APK builds
+│   ├── workflows/headers.yml               Automated MPL-2.0 header check
+│   ├── ISSUE_TEMPLATE/                     Structured bug report & feature templates
+│   └── PULL_REQUEST_TEMPLATE.md            PR review checklist
+├── app/
+│   ├── build.gradle.kts                    App config (minSdk 21, targetSdk 36, R8, AIDL)
+│   └── src/
+│       ├── main/
+│       │   ├── AndroidManifest.xml         Permissions, ShareTargetAlias, FileProviderLite
+│       │   ├── aidl/com/cryndal/files/     IShizukuFileService.aidl IPC contract
+│       │   ├── java/com/cryndal/files/
+│       │   │   ├── MainActivity.kt         Edge-to-edge host, Compose NavHost, Share intake
+│       │   │   ├── data/                   ArchiveHelper, FileUtils, MediaCategoryScanner,
+│       │   │   │                           PrivilegedFs, RootHelper, ImageThumbnailCache,
+│       │   │   │                           FileProviderLite, UpdateChecker, Dbg
+│       │   │   ├── service/                FileOperationService (foreground copy/move/archive)
+│       │   │   ├── share/                  TurboShare v3 (TransferProtocol, TransferClient,
+│       │   │   │                           TransferServer), WifiDirectController,
+│       │   │   │                           HotspotLinkManager, PeerDiscovery, WebShareServer,
+│       │   │   │                           ShareQrParser, QrCode, ShareNetwork,
+│       │   │   │                           InstalledAppsHelper, ShareIntakeHelper
+│       │   │   ├── shizuku/                ShizukuManager, ShizukuFileService
+│       │   │   ├── viewmodel/              MainViewModel, SendViewModel, ReceiveViewModel
+│       │   │   └── ui/
+│       │   │       ├── theme/              Cryndal Light/Dark Material 3 theme & palettes
+│       │   │       ├── navigation/         NavRoutes (@Serializable routes)
+│       │   │       ├── components/         TopBar, Pills, PulseRadar, FileThumbnail
+│       │   │       └── screens/            HomeDashboard, FileBrowserContent, HomeDialogs,
+│       │   │                               SendScreen, ReceiveScreen, PickFilesScreen,
+│       │   │                               QrScannerDialog, ShareUiComponents, CodeEditorScreen,
+│       │   │                               ApkViewerScreen, AppsManagerSheet, ViewerScreens
+│       │   └── res/                        Strings, adaptive icon, custom vector drawables
+│       └── test/java/com/cryndal/files/    Robolectric & TurboShare protocol unit tests
+├── gradle/libs.versions.toml               Centralized dependency version catalog
+├── tools/add-headers.mjs                   MPL-2.0 license header verifier
+├── CONTRIBUTING.md                         Contribution & code style guidelines
+└── SECURITY.md                             Security architecture & vulnerability disclosure
+```
+
+---
+
+## Build &amp; Test
+
+Requires **JDK 21** and Android SDK Platform 36 (`compileSdk = 36`, `minSdk = 21`).
 
 ```sh
-gradle :app:assembleDebug
+# Run unit & Robolectric tests (including TurboShare v3 CSH3 protocol tests)
+./gradlew :app:testDebugUnitTest
+
+# Build debug APK
+./gradlew :app:assembleDebug
+
+# Build R8-minified release APK (~2.3 MB)
+./gradlew :app:assembleRelease
 ```
 
-## Project layout
+> **Note on license headers:** Every source and CI config file carries the Cryndal Software MPL-2.0 header. You can verify headers locally with `node tools/add-headers.mjs`.
 
-```
-build.gradle.kts                                Root Gradle configuration
-settings.gradle.kts                             Gradle project settings
-gradle/libs.versions.toml                       Dependency version catalog
-app/build.gradle.kts                            App module configuration
-app/src/main/AndroidManifest.xml                App manifest, permissions, FileProvider
-app/src/main/java/com/cryndal/files/
-  MainActivity.kt                               Edge-to-edge host and Navigation Compose graph
-  viewmodel/
-    MainViewModel.kt                            Home dashboard, file browser, clipboard, updates
-    SendViewModel.kt                            Wi-Fi Direct, LAN, and Browser transfer state
-    ReceiveViewModel.kt                         Receive server and Wi-Fi Direct group management
-  data/
-    FileUtils.kt, ArchiveHelper.kt, RootHelper.kt, ImageThumbnailCache.kt,
-    MediaCategoryScanner.kt, PrivilegedFs.kt, UpdateChecker.kt, Dbg.kt
-  share/
-    PeerDiscovery.kt, WifiDirectController.kt, ShareNetwork.kt,
-    TransferServer.kt, TransferClient.kt, WebShareServer.kt,
-    ShareQrParser.kt, QrCode.kt, ShareIntakeHelper.kt, InstalledAppsHelper.kt
-  shizuku/
-    ShizukuManager.kt, ShizukuFileService.kt    Scoped-storage access through Shizuku
-  ui/
-    theme/Theme.kt                              Light/dark Cryndal palettes & Material 3 theme
-    navigation/NavRoutes.kt                     Type-safe Navigation Compose routes
-    components/CommonComponents.kt              Shared top bar, pills, pulse radar, thumbnails
-    screens/
-      HomeAndBrowserScreen.kt                   Home dashboard, file browser, drawer, dialogs
-      HomeDashboard.kt, FileBrowserContent.kt, HomeDialogs.kt
-      SendScreen.kt, ReceiveScreen.kt, PickFilesScreen.kt, ViewerScreens.kt
-      AppsManagerSheet.kt, ApkViewerScreen.kt, CodeEditorScreen.kt, QrScannerDialog.kt
-app/src/main/assets/LICENSE                     MPL-2.0 text, shipped inside the APK
-app/src/main/res/                               Compose/Android vector icons, strings, adaptive icon
-screenshots/                                    README images
-```
+---
 
 ## Privacy
 
-Cryndal Files does not collect anything. There is no analytics, no crash
-reporter, no advertising ID and no account. The only network calls are the
-update check to GitHub and the local file transfer servers you start
-yourself, which listen on your own network.
+Cryndal Files collects **nothing**:
+- No analytics, telemetry, crash SDKs, advertising IDs, or user accounts.
+- The **only** external network request is an optional check against GitHub Releases for new app versions (`api.github.com`).
+- All file transfers and web sharing servers run strictly on your local Wi-Fi, hotspot, or Wi-Fi Direct link.
+
+---
+
+## Support &amp; Credits
+
+- **Developer:** **Mamun M.** — [Cryndal Software](https://github.com/cryndal-software)
+- **Website:** [https://cryndal.pages.dev](https://cryndal.pages.dev)
+- **Source Code:** [github.com/cryndal-software/cryndal-files](https://github.com/cryndal-software/cryndal-files)
+- **General Inquiries:** [contact.cryndal@gmail.com](mailto:contact.cryndal@gmail.com)
+- **Bug Reports:** [report.cryndal@gmail.com](mailto:report.cryndal@gmail.com) or [Open an Issue](https://github.com/cryndal-software/cryndal-files/issues/new/choose)
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) if you'd like to contribute, or [SECURITY.md](SECURITY.md) for responsible disclosure.
+
+---
 
 ## License
 
-Mozilla Public License 2.0. See [LICENSE](LICENSE).
+Licensed under the **Mozilla Public License 2.0 (MPL-2.0)**. See [LICENSE](LICENSE) for the full text.
 
-```
+```text
 Copyright (c) 2026 Cryndal Software
 
 This Source Code Form is subject to the terms of the Mozilla Public
@@ -197,5 +259,4 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 ```
 
-"Cryndal" and the Cryndal logo are trademarks of Cryndal Software. The
-license covers the code, not the name or the icon.
+*"Cryndal" and the Cryndal Files logo are trademarks of Cryndal Software. The MPL-2.0 license covers the source code, not the brand name or icon.*

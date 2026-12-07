@@ -1,0 +1,71 @@
+# Copyright (c) 2026 Cryndal Software
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Bug Report
+description: Report a crash, transfer issue, UI glitch, or unexpected behavior in Cryndal Files
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce and fix it quickly.
+        You can also email logs directly to **report.cryndal@gmail.com**.
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version
+      description: Version shown in Menu -> About Cryndal Files
+      placeholder: "e.g. 2.0"
+    validations:
+      required: true
+  - type: input
+    id: device_os
+    attributes:
+      label: Device & Android Version
+      description: Phone model, Android version, and Root/Shizuku status if relevant
+      placeholder: "e.g. Pixel 7, Android 15 (Shizuku active / Non-root)"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - File Browser / Storage
+        - TurboShare (Wi-Fi Direct / Hotspot / QR)
+        - Browser Mode (Web Share)
+        - Root Manager / R/O-R/W Remount
+        - Shizuku (Android/data & Android/obb)
+        - Code Editor
+        - Archives / APK Inspector / Apps Manager
+        - Updates / Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: What did you tap or do before the issue happened?
+      placeholder: |
+        1. Open...
+        2. Tap...
+        3. See error...
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      placeholder: Tell us what you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: debug_log
+    attributes:
+      label: Debug Log (Optional)
+      description: Paste output from Menu -> Debug log (avoid sensitive personal paths if desired)
+      render: text

@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Cryndal Software
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+blank_issues_enabled: false
+contact_links:
+  - name: 🌐 Cryndal Software Website
+    url: https://cryndal.pages.dev
+    about: Official Cryndal Software apps and documentation
+  - name: 📧 Email Bug Report
+    url: mailto:report.cryndal@gmail.com
+    about: Send crash logs or private bug reports directly
+  - name: 💬 General Contact
+    url: mailto:contact.cryndal@gmail.com
+    about: Questions, partnerships, or security disclosures
