@@ -25,7 +25,7 @@ const hash = (indent) => TEXT.split("\n").map(l => line(indent, "# ", l)).join("
 const slash = (indent) => TEXT.split("\n").map(l => line(indent, "// ", l)).join("\n") + "\n";
 const xml = (indent) => "<!--\n" + TEXT.split("\n").map(l => indent + "  " + l).join("\n") + "\n" + indent + "-->\n";
 
-const SKIP = new Set(["LICENSE", "README.md", "metadata.json", "gradlew.bat"]);
+const SKIP = new Set(["LICENSE", "README.md", "gradlew.bat"]);
 const EXTS = new Set([".kt", ".xml", ".kts", ".yml", ".yaml", ".pro", ".toml", ".properties"]);
 
 function walk(dir, out = []) {

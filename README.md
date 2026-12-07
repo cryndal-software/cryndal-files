@@ -28,9 +28,9 @@ No ads, no analytics, no cloud.
 | --- | --- | --- |
 | <img src="screenshots/1-home.png" width="220" alt="Home screen with storage, categories and shortcuts"> | <img src="screenshots/2-bookmarks.png" width="220" alt="Bookmarks drawer"> | <img src="screenshots/3-send.png" width="220" alt="Send screen with Wi-Fi Direct, Wi-Fi and Browser"> |
 
-| Receive | About |
-| --- | --- |
-| <img src="screenshots/4-receive.png" width="220" alt="Receive screen showing this phone's name and addresses"> | <img src="screenshots/5-about.png" width="220" alt="About dialog"> |
+| Receive | About | Sent |
+| --- | --- | --- |
+| <img src="screenshots/4-receive.png" width="220" alt="Receive screen showing this phone's name and addresses"> | <img src="screenshots/5-about.png" width="220" alt="About dialog"> | <img src="screenshots/6-send.png" width="220" alt="Sent screen pairing two phones over Wi-Fi Direct"> |
 
 ## Features
 

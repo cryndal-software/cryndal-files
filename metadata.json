@@ -1,8 +1,0 @@
-{
-  "name": "Cryndal Files",
-  "description": "A fast, simple file manager for Android with offline Wi-Fi Direct, LAN, and browser file transfer.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}
