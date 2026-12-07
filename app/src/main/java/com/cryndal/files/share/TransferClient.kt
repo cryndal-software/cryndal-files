@@ -11,19 +11,18 @@ import android.content.Context
 import com.cryndal.files.data.ArchiveHelper
 import com.cryndal.files.data.PrivilegedFs
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.InputStream
-import java.net.URLEncoder
+import java.io.IOException
 import java.util.UUID
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -40,6 +39,9 @@ data class SendBatchResult(
     val timedOutWaitingAccept: Boolean = false
 )
 
+/**
+ * High-speed persistent TCP client implementing the CSH3 binary framing stream.
+ */
 object TransferClient {
 
     fun preparePayload(context: Context, item: ShareQueuedItem): PreparedPayload {
@@ -100,101 +102,6 @@ object TransferClient {
         zos.closeEntry()
     }
 
-    private enum class OfferWaitOutcome {
-        ACCEPTED,
-        DECLINED,
-        CANCELLED,
-        TIMED_OUT
-    }
-
-    private suspend fun sendOfferAndWaitForAccept(
-        context: Context,
-        peer: SharePeer,
-        senderName: String,
-        items: List<ShareQueuedItem>,
-        offerId: String,
-        onWaitingForAccept: () -> Unit
-    ): OfferWaitOutcome {
-        val totalBytes = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
-        val preview = items.take(5).joinToString("\n") { it.displayName }
-        val senderB64 = ShareNetwork.encodeNameB64(senderName)
-        val previewB64 = ShareNetwork.encodeNameB64(preview)
-
-        val initialReply = ShareNetwork.openSmartSocket(context, peer.ip, peer.port, 4500, 6000).use { sock ->
-            val out = BufferedOutputStream(sock.getOutputStream(), 4096)
-            val hdr = "POST /cryndal/offer HTTP/1.1\r\n" +
-                "Host: ${peer.ip}:${peer.port}\r\n" +
-                "Content-Length: 0\r\n" +
-                "X-Offer-Id: $offerId\r\n" +
-                "X-Sender-Name-B64: $senderB64\r\n" +
-                "X-Item-Count: ${items.size}\r\n" +
-                "X-Total-Bytes: $totalBytes\r\n" +
-                "X-Items-Preview-B64: $previewB64\r\n" +
-                "Connection: close\r\n\r\n"
-            out.write(hdr.toByteArray(Charsets.UTF_8))
-            out.flush()
-            readHttpResponse(sock.getInputStream())
-        }
-
-        if (initialReply.code != 200) {
-            throw IllegalStateException(initialReply.body.ifBlank { "Receiver error (HTTP ${initialReply.code})" })
-        }
-
-        val body = initialReply.body.trim()
-        if (body.startsWith("ACCEPTED")) return OfferWaitOutcome.ACCEPTED
-        if (body.startsWith("DECLINED")) return OfferWaitOutcome.DECLINED
-
-        onWaitingForAccept()
-        val deadline = System.currentTimeMillis() + 90_000L
-        var consecutiveErrors = 0
-
-        try {
-            while (System.currentTimeMillis() < deadline) {
-                currentCoroutineContext().ensureActive()
-                delay(550)
-                currentCoroutineContext().ensureActive()
-                try {
-                    val statusResp = ShareNetwork.openSmartSocket(context, peer.ip, peer.port, 2500, 3500).use { sock ->
-                        val out = sock.getOutputStream()
-                        out.write(
-                            "GET /cryndal/offer/status?id=$offerId HTTP/1.1\r\nHost: ${peer.ip}:${peer.port}\r\nConnection: close\r\n\r\n"
-                                .toByteArray(Charsets.UTF_8)
-                        )
-                        out.flush()
-                        readHttpResponse(sock.getInputStream())
-                    }
-                    consecutiveErrors = 0
-                    val s = statusResp.body.trim()
-                    when {
-                        s.startsWith("ACCEPTED") -> return OfferWaitOutcome.ACCEPTED
-                        s.startsWith("DECLINED") -> return OfferWaitOutcome.DECLINED
-                        s.startsWith("CANCELLED") -> return OfferWaitOutcome.CANCELLED
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    consecutiveErrors++
-                    if (consecutiveErrors >= 8) throw e
-                }
-            }
-            return OfferWaitOutcome.TIMED_OUT
-        } catch (ce: CancellationException) {
-            withContext(NonCancellable) {
-                try {
-                    ShareNetwork.openSmartSocket(context, peer.ip, peer.port, 1200, 1200).use { sock ->
-                        val out = sock.getOutputStream()
-                        out.write(
-                            "POST /cryndal/offer/cancel?id=$offerId HTTP/1.1\r\nHost: ${peer.ip}:${peer.port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                                .toByteArray(Charsets.UTF_8)
-                        )
-                        out.flush()
-                    }
-                } catch (_: Throwable) {}
-            }
-            throw ce
-        }
-    }
-
     suspend fun sendAll(
         context: Context,
         peer: SharePeer,
@@ -205,175 +112,185 @@ object TransferClient {
         onItemPreparing: (index: Int, total: Int, item: ShareQueuedItem) -> Unit,
         onProgress: (TransferProgress) -> Unit
     ): SendBatchResult {
+        if (items.isEmpty()) return SendBatchResult(0, emptyList())
         val locks = ShareNetwork.acquireLocks(context, "send")
         var succeeded = 0
         val failed = ArrayList<String>()
 
         try {
             val offerId = UUID.randomUUID().toString()
-            if (requireAcceptHandshake) {
-                try {
-                    when (sendOfferAndWaitForAccept(context, peer, senderName, items, offerId, onWaitingForAccept)) {
-                        OfferWaitOutcome.ACCEPTED -> {}
-                        OfferWaitOutcome.DECLINED -> return SendBatchResult(0, emptyList(), declined = true)
-                        OfferWaitOutcome.CANCELLED -> return SendBatchResult(0, listOf("Transfer cancelled on receiver"))
-                        OfferWaitOutcome.TIMED_OUT -> return SendBatchResult(0, emptyList(), timedOutWaitingAccept = true)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    return SendBatchResult(0, listOf("Could not reach ${peer.name} (${e.message ?: "connection failed"})"))
-                }
+            val estimatedTotalBytes = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            val previews = items.take(6).map { it.displayName }
+
+            val sock = try {
+                ShareNetwork.openSmartSocket(
+                    context = context,
+                    host = peer.ip,
+                    port = peer.port,
+                    connectTimeoutMs = 7000,
+                    readTimeoutMs = 15_000,
+                    preferredNetwork = peer.boundNetwork
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return SendBatchResult(0, listOf("Could not reach ${peer.name} (${e.message ?: "connection failed"})"))
             }
 
-            val totalCount = items.size
-            for ((idx, item) in items.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                val itemNumber = idx + 1
-                onItemPreparing(itemNumber, totalCount, item)
+            sock.use { conn ->
+                val dis = DataInputStream(BufferedInputStream(conn.getInputStream(), 16 * 1024))
+                val dos = DataOutputStream(BufferedOutputStream(conn.getOutputStream(), TransferProtocol.IO_CHUNK_BYTES))
 
-                var payload: PreparedPayload? = null
-                try {
-                    payload = preparePayload(context, item)
-                    uploadSingleFile(
-                        context = context,
-                        peer = peer,
-                        offerId = offerId,
-                        file = payload.file,
-                        sendName = payload.sendName,
-                        displayName = item.displayName,
-                        itemIndex = itemNumber,
-                        itemTotal = totalCount,
-                        onProgress = onProgress
-                    )
-                    succeeded++
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failed.add("${item.displayName} (${e.message ?: "error"})")
-                } finally {
-                    if (payload?.cleanupTemp == true) {
-                        payload.file.delete()
+                // 1) Send CSH3 HELLO + Offer metadata
+                dos.write(TransferProtocol.MAGIC)
+                dos.writeInt(TransferProtocol.VERSION)
+                TransferProtocol.writeUtf(dos, ShareNetwork.cleanName(senderName))
+                TransferProtocol.writeUtf(dos, offerId)
+                dos.writeInt(items.size)
+                dos.writeLong(estimatedTotalBytes)
+                dos.writeInt(previews.size)
+                for (p in previews) TransferProtocol.writeUtf(dos, p)
+                dos.flush()
+
+                // 2) Wait directly on the open socket for Accept/Decline/Ping (zero polling latency!)
+                if (requireAcceptHandshake) {
+                    onWaitingForAccept()
+                }
+                val acceptDeadline = System.currentTimeMillis() + 92_000L
+                var accepted = false
+                while (!accepted) {
+                    currentCoroutineContext().ensureActive()
+                    if (System.currentTimeMillis() > acceptDeadline) {
+                        return SendBatchResult(0, emptyList(), timedOutWaitingAccept = true)
                     }
+                    val resp = try {
+                        dis.read()
+                    } catch (e: IOException) {
+                        return SendBatchResult(0, listOf("Connection lost while waiting for ${peer.name}"))
+                    }
+                    when (resp) {
+                        TransferProtocol.RESP_PING -> continue
+                        TransferProtocol.RESP_ACCEPT -> accepted = true
+                        TransferProtocol.RESP_DECLINE -> return SendBatchResult(0, emptyList(), declined = true)
+                        TransferProtocol.RESP_BUSY -> return SendBatchResult(0, listOf("${peer.name} is busy with another transfer"))
+                        -1 -> return SendBatchResult(0, emptyList(), declined = true)
+                    }
+                }
+
+                // Extend timeout for large files once accepted
+                conn.soTimeout = 120_000
+
+                // 3) Stream all items sequentially over the same persistent socket
+                var overallDone = 0L
+                var overallTotal = estimatedTotalBytes
+                var speedWindowStartMs = System.currentTimeMillis()
+                var speedWindowBytes = 0L
+                var currentSpeed = 0L
+                val buf = ByteArray(TransferProtocol.IO_CHUNK_BYTES)
+                val totalCount = items.size
+
+                for ((idx, item) in items.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    val itemNumber = idx + 1
+                    onItemPreparing(itemNumber, totalCount, item)
+
+                    var payload: PreparedPayload? = null
+                    try {
+                        payload = preparePayload(context, item)
+                        val fileLen = payload.file.length()
+                        if (item.sizeBytes <= 0L) {
+                            overallTotal += fileLen
+                        } else if (fileLen > item.sizeBytes) {
+                            overallTotal += (fileLen - item.sizeBytes)
+                        }
+
+                        dos.writeByte(TransferProtocol.FRAME_FILE)
+                        dos.writeInt(itemNumber)
+                        dos.writeInt(totalCount)
+                        TransferProtocol.writeUtf(dos, payload.sendName)
+                        dos.writeLong(fileLen)
+                        dos.writeInt(item.kind.ordinal)
+
+                        val crc = CRC32()
+                        var itemDone = 0L
+                        var lastUiMs = 0L
+
+                        FileInputStream(payload.file).use { fis ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = fis.read(buf)
+                                if (n <= 0) break
+                                dos.write(buf, 0, n)
+                                crc.update(buf, 0, n)
+                                itemDone += n
+                                overallDone += n
+                                speedWindowBytes += n
+
+                                val now = System.currentTimeMillis()
+                                if (now - speedWindowStartMs >= 450L) {
+                                    val winMs = (now - speedWindowStartMs).coerceAtLeast(1L)
+                                    currentSpeed = (speedWindowBytes * 1000L) / winMs
+                                    speedWindowStartMs = now
+                                    speedWindowBytes = 0L
+                                }
+                                if (now - lastUiMs >= 90L || itemDone == fileLen) {
+                                    lastUiMs = now
+                                    val effTotal = maxOf(overallTotal, overallDone)
+                                    val eta = if (currentSpeed > 0L && effTotal > overallDone) {
+                                        (effTotal - overallDone) / currentSpeed
+                                    } else -1L
+                                    onProgress(
+                                        TransferProgress(
+                                            currentName = item.displayName,
+                                            itemIndex = itemNumber,
+                                            itemTotal = totalCount,
+                                            bytesDone = itemDone,
+                                            bytesTotal = fileLen,
+                                            speedBytesPerSec = currentSpeed,
+                                            overallBytesDone = overallDone,
+                                            overallBytesTotal = effTotal,
+                                            etaSeconds = eta
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        dos.writeLong(crc.value)
+                        dos.flush()
+
+                        val ack = dis.read()
+                        if (ack != TransferProtocol.ACK_FILE) {
+                            throw IOException("Receiver could not save ${item.displayName}")
+                        }
+                        succeeded++
+                    } catch (ce: CancellationException) {
+                        try {
+                            dos.writeByte(TransferProtocol.FRAME_CANCEL)
+                            dos.flush()
+                        } catch (_: Throwable) {}
+                        throw ce
+                    } catch (e: Exception) {
+                        failed.add("${item.displayName} (${e.message ?: "error"})")
+                        break // Stream framing would desync on partial payload read failure
+                    } finally {
+                        if (payload?.cleanupTemp == true) {
+                            payload.file.delete()
+                        }
+                    }
+                }
+
+                if (failed.isEmpty()) {
+                    try {
+                        dos.writeByte(TransferProtocol.FRAME_DONE)
+                        dos.flush()
+                        dis.read()
+                    } catch (_: Throwable) {}
                 }
             }
         } finally {
             locks.release()
         }
         return SendBatchResult(succeeded, failed)
-    }
-
-    private suspend fun uploadSingleFile(
-        context: Context,
-        peer: SharePeer,
-        offerId: String,
-        file: File,
-        sendName: String,
-        displayName: String,
-        itemIndex: Int,
-        itemTotal: Int,
-        onProgress: (TransferProgress) -> Unit
-    ) {
-        val len = file.length()
-        val encodedQuery = try {
-            URLEncoder.encode(sendName, "UTF-8")
-        } catch (_: Throwable) {
-            "file"
-        }
-        val b64Name = ShareNetwork.encodeNameB64(sendName)
-
-        ShareNetwork.openSmartSocket(context, peer.ip, peer.port, 8000, 180_000).use { sock ->
-            sock.sendBufferSize = 256 * 1024
-            val out = BufferedOutputStream(sock.getOutputStream(), 128 * 1024)
-            val headers = "POST /cryndal/upload?name=$encodedQuery HTTP/1.1\r\n" +
-                "Host: ${peer.ip}:${peer.port}\r\n" +
-                "Content-Type: application/octet-stream\r\n" +
-                "Content-Length: $len\r\n" +
-                "X-Offer-Id: $offerId\r\n" +
-                "X-File-Name-B64: $b64Name\r\n" +
-                "X-Item-Index: $itemIndex\r\n" +
-                "X-Item-Total: $itemTotal\r\n" +
-                "Connection: close\r\n\r\n"
-            out.write(headers.toByteArray(Charsets.UTF_8))
-
-            val startMs = System.currentTimeMillis()
-            var done = 0L
-            var lastPost = 0L
-            val buf = ByteArray(128 * 1024)
-
-            FileInputStream(file).use { input ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                    done += n
-                    val now = System.currentTimeMillis()
-                    if (now - lastPost > 120 || done == len) {
-                        lastPost = now
-                        val elapsed = (now - startMs).coerceAtLeast(100L)
-                        val speed = (done * 1000L) / elapsed
-                        onProgress(
-                            TransferProgress(
-                                currentName = displayName,
-                                itemIndex = itemIndex,
-                                itemTotal = itemTotal,
-                                bytesDone = done,
-                                bytesTotal = len,
-                                speedBytesPerSec = speed
-                            )
-                        )
-                    }
-                }
-            }
-            out.flush()
-
-            val resp = readHttpResponse(sock.getInputStream())
-            if (resp.code != 200) {
-                throw IllegalStateException(resp.body.ifBlank { "HTTP ${resp.code}" })
-            }
-        }
-    }
-
-    private data class HttpResp(val code: Int, val body: String)
-
-    private fun readHttpResponse(input: InputStream): HttpResp {
-        val statusLine = readLine(input) ?: return HttpResp(0, "No response from receiver")
-        val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
-        var contentLength = -1
-        while (true) {
-            val line = readLine(input) ?: break
-            if (line.isEmpty()) break
-            if (line.lowercase().startsWith("content-length:")) {
-                contentLength = line.substring(15).trim().toIntOrNull() ?: -1
-            }
-        }
-        val body = if (contentLength == 0) {
-            ""
-        } else {
-            val bo = ByteArrayOutputStream()
-            val buf = ByteArray(1024)
-            var left = if (contentLength > 0) contentLength else 4096
-            while (left > 0) {
-                val n = input.read(buf, 0, minOf(buf.size, left))
-                if (n <= 0) break
-                bo.write(buf, 0, n)
-                left -= n
-            }
-            bo.toString("UTF-8").trim()
-        }
-        return HttpResp(code, body)
-    }
-
-    private fun readLine(input: InputStream): String? {
-        val bo = ByteArrayOutputStream()
-        while (true) {
-            val c = input.read()
-            if (c == -1) return if (bo.size() == 0) null else bo.toString("UTF-8")
-            if (c == '\n'.code) break
-            if (c != '\r'.code) bo.write(c)
-            if (bo.size() > 8192) break
-        }
-        return bo.toString("UTF-8")
     }
 }

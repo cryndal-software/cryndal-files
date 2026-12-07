@@ -9,6 +9,8 @@
 -keepclassmembers class com.cryndal.files.ui.navigation.AppRoute** {
     *;
 }
+-keep class com.cryndal.files.share.ShareQueuedItem** { *; }
+-keep class com.cryndal.files.share.ShareItemKind** { *; }
 
 # Pure-Java archive dependencies (optional desktop/compressor backends not bundled)
 -dontwarn org.apache.commons.compress.**

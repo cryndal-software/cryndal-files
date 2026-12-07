@@ -162,7 +162,8 @@ fun PickFilesScreen(
         }
     }
 
-    val doneLabel = if (selectedMap.isEmpty()) "Done" else "Done (${selectedMap.size})"
+    val totalSelectedBytes = selectedMap.values.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    val doneLabel = if (selectedMap.isEmpty()) "Done" else "Next (${selectedMap.size})"
 
     Scaffold(
         containerColor = c.bg,
@@ -181,12 +182,15 @@ fun PickFilesScreen(
                     }
                 )
 
-                // Files / Installed Apps tab switcher
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.card)
+                        .border(1.dp, c.divider.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val tabs = listOf("Files & Folders", "Installed Apps")
                     tabs.forEachIndexed { idx, label ->
@@ -194,10 +198,9 @@ fun PickFilesScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) c.teal else c.card)
-                                .border(1.dp, if (active) c.teal else c.divider, RoundedCornerShape(14.dp))
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (active) c.teal else Color.Transparent)
                                 .clickable { activeTab = idx }
                                 .testTag("pick_tab_$idx"),
                             contentAlignment = Alignment.Center
@@ -206,19 +209,18 @@ fun PickFilesScreen(
                                 text = label,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (active) Color.White else c.textPrimary
+                                color = if (active) Color.White else c.textSecondary
                             )
                         }
                     }
                 }
 
-                // Search bar
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            if (activeTab == 0) "Filter files in this folder…" else "Search installed apps…",
+                            if (activeTab == 0) "Search in current folder…" else "Search installed apps…",
                             fontSize = 13.sp
                         )
                     },
@@ -230,13 +232,13 @@ fun PickFilesScreen(
                 )
 
                 if (activeTab == 0) {
-                    // Quick folder shortcuts
                     val quickDirs = remember(storageRoot) {
                         listOf(
                             "Storage" to storageRoot,
                             "Downloads" to File(storageRoot, "Download"),
                             "DCIM" to File(storageRoot, "DCIM"),
                             "Pictures" to File(storageRoot, "Pictures"),
+                            "Movies" to File(storageRoot, "Movies"),
                             "Documents" to File(storageRoot, "Documents"),
                             "Music" to File(storageRoot, "Music")
                         ).filter { it.second.exists() }
@@ -256,7 +258,7 @@ fun PickFilesScreen(
                                     .background(if (isHere) c.teal.copy(alpha = 0.16f) else c.card)
                                     .border(1.dp, if (isHere) c.teal else c.divider, RoundedCornerShape(10.dp))
                                     .clickable { currentDir = dir }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
                             ) {
                                 Text(
                                     text = label,
@@ -285,7 +287,7 @@ fun PickFilesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${installedApps.size} apps • Tap any app to share its APK",
+                            text = "${installedApps.size} apps • Tap to share APK/APKS",
                             fontSize = 12.sp,
                             color = c.textSecondary,
                             modifier = Modifier.weight(1f)
@@ -309,6 +311,42 @@ fun PickFilesScreen(
                     }
                 }
             }
+        },
+        bottomBar = {
+            if (selectedMap.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.card)
+                        .border(1.dp, c.divider.copy(alpha = 0.6f))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            text = "${selectedMap.size} item(s) selected",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.textPrimary
+                        )
+                        if (totalSelectedBytes > 0L) {
+                            Text(
+                                text = FileUtils.formatSize(totalSelectedBytes),
+                                fontSize = 12.sp,
+                                color = c.textSecondary
+                            )
+                        }
+                    }
+                    PillButton(
+                        label = "Send (${selectedMap.size})",
+                        color = c.teal,
+                        onClick = { onDone(selectedMap.values.toList()) },
+                        modifier = Modifier.testTag("pick_bottom_send_button")
+                    )
+                }
+            }
         }
     ) { paddingValues ->
         if (activeTab == 0) {
@@ -325,12 +363,12 @@ fun PickFilesScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 3.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (isPicked) c.cardSel else c.card)
                             .border(
                                 1.dp,
                                 if (isPicked) c.teal else c.divider.copy(alpha = 0.45f),
-                                RoundedCornerShape(12.dp)
+                                RoundedCornerShape(14.dp)
                             )
                             .combinedClickable(
                                 onClick = {
@@ -420,12 +458,12 @@ fun PickFilesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(if (isPicked) c.cardSel else c.card)
                                 .border(
                                     1.dp,
                                     if (isPicked) c.teal else c.divider.copy(alpha = 0.45f),
-                                    RoundedCornerShape(12.dp)
+                                    RoundedCornerShape(14.dp)
                                 )
                                 .clickable { toggleApp(app) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),

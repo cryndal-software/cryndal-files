@@ -7,6 +7,7 @@
  */
 package com.cryndal.files.share
 
+import android.net.Network
 import android.net.Uri
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -34,11 +35,13 @@ data class ShareQueuedItem(
 }
 
 enum class PeerSource(val label: String) {
+    HOTSPOT("Offline Hotspot"),
     WIFI_DIRECT("Wi-Fi Direct"),
-    NSD("Wi-Fi (mDNS)"),
-    UDP("Wi-Fi"),
+    GATEWAY("Host Gateway"),
+    NSD("Wi-Fi mDNS"),
+    UDP("Wi-Fi Radar"),
     SUBNET("Same Wi-Fi"),
-    MANUAL("Manual IP")
+    MANUAL("Direct IP")
 }
 
 data class SharePeer(
@@ -46,8 +49,42 @@ data class SharePeer(
     val name: String,
     val ip: String,
     val port: Int,
-    val source: PeerSource
-)
+    val source: PeerSource,
+    val ssid: String? = null,
+    val passphrase: String? = null,
+    val p2pDeviceAddress: String? = null,
+    val boundNetwork: Network? = null
+) {
+    val hasHotspotCredentials: Boolean
+        get() = !ssid.isNullOrBlank() && passphrase != null
+}
+
+data class HotspotCredentials(
+    val ssid: String,
+    val passphrase: String,
+    val ip: String,
+    val port: Int,
+    val isP2pGroup: Boolean = false
+) {
+    fun wifiQrPayload(): String {
+        val escSsid = escapeWifiQrField(ssid)
+        val escPass = escapeWifiQrField(passphrase)
+        return if (passphrase.isEmpty()) {
+            "WIFI:T:nopass;S:$escSsid;;"
+        } else {
+            "WIFI:T:WPA;S:$escSsid;P:$escPass;;"
+        }
+    }
+
+    private fun escapeWifiQrField(raw: String): String {
+        return raw
+            .replace("\\", "\\\\")
+            .replace(";", "\\;")
+            .replace(",", "\\,")
+            .replace(":", "\\:")
+            .replace("\"", "\\\"")
+    }
+}
 
 data class ReceivedShareFile(
     val name: String,
@@ -64,9 +101,19 @@ data class TransferProgress(
     val itemTotal: Int,
     val bytesDone: Long,
     val bytesTotal: Long,
-    val speedBytesPerSec: Long
+    val speedBytesPerSec: Long,
+    val overallBytesDone: Long = bytesDone,
+    val overallBytesTotal: Long = bytesTotal,
+    val etaSeconds: Long = -1L
 ) {
     val percent: Int
+        get() = when {
+            overallBytesTotal > 0L -> ((overallBytesDone * 100L) / overallBytesTotal).toInt().coerceIn(0, 100)
+            bytesTotal > 0L -> ((bytesDone * 100L) / bytesTotal).toInt().coerceIn(0, 100)
+            else -> 0
+        }
+
+    val currentItemPercent: Int
         get() = if (bytesTotal > 0L) ((bytesDone * 100L) / bytesTotal).toInt().coerceIn(0, 100) else 0
 }
 

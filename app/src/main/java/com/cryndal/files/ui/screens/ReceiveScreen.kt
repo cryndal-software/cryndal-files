@@ -15,6 +15,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,7 +36,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -57,7 +57,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,7 +69,7 @@ import com.cryndal.files.share.ReceivedShareFile
 import com.cryndal.files.share.WifiDirectController
 import com.cryndal.files.ui.components.CryndalTopBar
 import com.cryndal.files.ui.components.GhostActionButton
-import com.cryndal.files.ui.components.PulseRadar
+import com.cryndal.files.ui.components.PillButton
 import com.cryndal.files.ui.components.TextPromptDialog
 import com.cryndal.files.ui.theme.LocalCryndalColors
 import com.cryndal.files.viewmodel.ReceiveViewModel
@@ -97,7 +96,7 @@ fun ReceiveScreen(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        viewModel.startWifiDirect()
+        viewModel.startDiscoveryAndHotspot()
     }
 
     LaunchedEffect(st.requestPermissionNonce) {
@@ -154,50 +153,28 @@ fun ReceiveScreen(
                 .padding(paddingValues)
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 14.dp, end = 14.dp, bottom = 24.dp)
+                .padding(start = 14.dp, end = 14.dp, bottom = 28.dp)
         ) {
-            // Hero Card
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 12.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(c.card)
-                    .border(1.dp, c.divider.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            // Animated Receiver Hero
+            TurboRadarHero(
+                title = st.deviceName,
+                subtitle = st.wifiDirectStatus.ifEmpty { st.statusText },
+                badge = if (st.hotspotActive) "Offline Hotspot Active" else "Ready to Receive",
+                iconRes = R.drawable.ic_download_w,
+                active = true,
+                badgeColor = c.teal
             ) {
-                PulseRadar(
-                    color = c.teal,
-                    iconRes = R.drawable.ic_download_w,
-                    size = 120.dp,
-                    iconSize = 42.dp
-                )
-                Text(
-                    text = "THIS DEVICE",
-                    fontSize = 11.sp,
-                    color = c.sectionHeader,
-                    letterSpacing = 1.sp
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = st.deviceName,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = c.textPrimary,
-                    textAlign = TextAlign.Center
-                )
-                if (st.wifiDirectStatus.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = st.wifiDirectStatus,
-                        fontSize = 12.sp,
-                        color = c.teal,
-                        textAlign = TextAlign.Center
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(
+                        label = when {
+                            st.hotspotBusy -> "Starting…"
+                            st.hotspotActive -> "Hotspot ON"
+                            else -> "Start Hotspot"
+                        },
+                        color = if (st.hotspotActive) c.green else c.teal,
+                        onClick = { viewModel.toggleOfflineHotspot() },
+                        modifier = Modifier.testTag("btn_toggle_hotspot")
+                    )
                     GhostActionButton(
                         label = "Rename",
                         color = c.teal,
@@ -205,72 +182,123 @@ fun ReceiveScreen(
                         modifier = Modifier.testTag("btn_change_device_name")
                     )
                     GhostActionButton(
-                        label = "Refresh IPs",
+                        label = "Refresh",
                         color = c.blue,
                         onClick = { viewModel.refreshNetworkInfo() },
                         modifier = Modifier.testTag("btn_refresh_receive_ips")
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+            }
+
+            if (st.needsLocationToggle) {
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.bg)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.orange.copy(alpha = 0.14f))
+                        .border(1.dp, c.orange.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            try { ctx.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) } catch (_: Exception) {}
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Auto-accept incoming files",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.textPrimary
-                        )
-                        Text(
-                            text = if (st.autoAccept) "Files save immediately without prompt" else "Show Accept popup before receiving",
-                            fontSize = 11.sp,
-                            color = c.textSecondary
-                        )
-                    }
-                    Switch(
-                        checked = st.autoAccept,
-                        onCheckedChange = { viewModel.setAutoAccept(it) },
-                        modifier = Modifier.testTag("switch_auto_accept")
+                    Text(
+                        text = "Turn Location ON to enable Offline Hotspot & Wi-Fi Direct on this Android version.",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("Enable", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.orange)
+                }
+            }
+
+            // Live incoming transfer banner
+            AnimatedVisibility(visible = st.progress != null) {
+                st.progress?.let { prog ->
+                    Spacer(Modifier.height(12.dp))
+                    TurboTransferProgressCard(
+                        title = "Receiving ${prog.currentName}",
+                        subtitle = "Item ${prog.itemIndex} / ${prog.itemTotal}",
+                        progress = prog,
+                        indeterminate = false
                     )
                 }
             }
 
-            // Network Addresses Card
-            Column(
+            Spacer(Modifier.height(12.dp))
+
+            // Instant Wi-Fi QR & Credentials (so any Sender can join even on strict OEM phones!)
+            st.hotspotCreds?.let { creds ->
+                HotspotQrJoinCard(
+                    title = "Instant Wi-Fi Direct / Hotspot",
+                    subtitle = st.hotspotHint ?: "Sender auto-discovers this phone, or scan QR with Camera / Wi-Fi settings",
+                    creds = creds,
+                    qrBitmap = st.wifiQrBitmap,
+                    accent = c.teal,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+
+            // Auto-accept toggle card
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(c.card)
                     .border(1.dp, c.divider.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto-accept incoming transfers",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary
+                    )
+                    Text(
+                        text = if (st.autoAccept) "Files save immediately without prompt" else "Show Accept popup before saving",
+                        fontSize = 11.sp,
+                        color = c.textSecondary
+                    )
+                }
+                Switch(
+                    checked = st.autoAccept,
+                    onCheckedChange = { viewModel.setAutoAccept(it) },
+                    modifier = Modifier.testTag("switch_auto_accept")
+                )
+            }
+
+            // Active Network IPs card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    .border(1.dp, c.divider.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                     .padding(14.dp)
             ) {
                 Text(
-                    text = st.statusText.ifEmpty { "Ready to receive" },
+                    text = st.statusText.ifEmpty { "Listening on port ${st.port}" },
                     fontSize = 13.sp,
-                    color = c.textPrimary,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary
                 )
                 Spacer(Modifier.height(6.dp))
                 if (st.localInterfaces.isEmpty()) {
                     Text(
-                        text = "Tap here to open Wi-Fi / Hotspot settings",
+                        text = "Tap to open Wi-Fi / Hotspot settings",
                         fontSize = 12.sp,
                         color = c.teal,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.clickable {
-                            try {
-                                ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-                            } catch (_: Exception) {
-                                viewModel.showToast("Open Settings > Wi-Fi")
-                            }
+                            try { ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) } catch (_: Exception) {}
                         }
                     )
                 } else {
@@ -294,35 +322,6 @@ fun ReceiveScreen(
                 }
             }
 
-            // Live incoming progress
-            st.progress?.let { prog ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.teal.copy(alpha = 0.12f))
-                        .border(1.dp, c.teal.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        text = st.progressLabel,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.teal
-                    )
-                    if (prog.bytesTotal > 0) {
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { (prog.percent / 100f).coerceIn(0f, 1f) },
-                            color = c.teal,
-                            trackColor = c.progressTrack,
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
-                        )
-                    }
-                }
-            }
-
             Text(
                 text = "RECEIVED FILES (${st.receivedFiles.size})",
                 fontSize = 12.sp,
@@ -334,7 +333,7 @@ fun ReceiveScreen(
 
             if (st.receivedFiles.isEmpty()) {
                 Text(
-                    text = "Files and APKs sent to this phone will be saved in Download/CryndalShare.",
+                    text = "Files and APKs sent to this phone are saved in Download/CryndalShare.",
                     fontSize = 13.sp,
                     color = c.textSecondary,
                     modifier = Modifier.padding(start = 2.dp)
@@ -346,9 +345,9 @@ fun ReceiveScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(c.card)
-                            .border(1.dp, c.divider.copy(alpha = 0.5f), RoundedCornerShape(13.dp))
+                            .border(1.dp, c.divider.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                             .clickable { openReceived(item) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -363,7 +362,7 @@ fun ReceiveScreen(
                                 overflow = TextOverflow.MiddleEllipsis
                             )
                             Text(
-                                text = "${FileUtils.formatSize(item.size)}  •  Download/CryndalShare",
+                                text = "${FileUtils.formatSize(item.size)} • Download/CryndalShare",
                                 fontSize = 11.sp,
                                 color = c.textSecondary
                             )

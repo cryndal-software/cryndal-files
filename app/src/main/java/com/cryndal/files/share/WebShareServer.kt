@@ -27,14 +27,15 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Browser sharing HTTP server.
+ * Works seamlessly over Offline LocalOnlyHotspot, System Hotspot, or Same Wi-Fi.
  * Serves files, folders (streamed as .zip), installed apps (.apk / .apks),
- * plus a one-click "Download All (.zip)" endpoint and HTTP Range resume support.
+ * plus one-click "Download All (.zip)" and HTTP Range resume support.
  */
 class WebShareServer(private val context: Context) {
 
     interface Listener {
         fun onLog(message: String)
-        fun onProgress(name: String, sent: Long, total: Long)
+        fun onProgress(name: String, sent: Long, total: Long, speedBytesPerSec: Long = 0L)
     }
 
     private val items = CopyOnWriteArrayList<ShareQueuedItem>()
@@ -66,6 +67,7 @@ class WebShareServer(private val context: Context) {
             try {
                 srv = ServerSocket().apply {
                     reuseAddress = true
+                    receiveBufferSize = ShareNetwork.SOCKET_BUFFER_BYTES
                     bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), p), 50)
                 }
                 break
@@ -77,6 +79,7 @@ class WebShareServer(private val context: Context) {
             srv = try {
                 ServerSocket().apply {
                     reuseAddress = true
+                    receiveBufferSize = ShareNetwork.SOCKET_BUFFER_BYTES
                     bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), 0), 50)
                 }
             } catch (e: IOException) {
@@ -94,7 +97,7 @@ class WebShareServer(private val context: Context) {
             isDaemon = true
             start()
         }
-        listener?.onLog("Web Share running on port $port")
+        listener?.onLog("Web Share ready on port $port")
         return port
     }
 
@@ -123,9 +126,7 @@ class WebShareServer(private val context: Context) {
 
     private fun handleClient(sock: Socket) {
         try {
-            sock.soTimeout = 180_000
-            sock.tcpNoDelay = true
-            sock.sendBufferSize = 256 * 1024
+            ShareNetwork.configureFastSocket(sock, 180_000)
 
             val input = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
             val requestLine = input.readLine() ?: return
@@ -156,7 +157,7 @@ class WebShareServer(private val context: Context) {
                     if (method != "HEAD") listener?.onLog("Browser connected: ${sock.inetAddress.hostAddress}")
                 }
                 path == "/info" || path == "/cryndal/info" -> {
-                    writeText(sock, "text/plain; charset=utf-8", "CRYNDAL2|WebShare|$listeningPort", headOnly = method == "HEAD")
+                    writeText(sock, "text/plain; charset=utf-8", "CRYNDAL3|WebShare|$listeningPort||", headOnly = method == "HEAD")
                 }
                 path == "/download-all.zip" -> {
                     serveAllZip(sock, headOnly = method == "HEAD")
@@ -173,7 +174,7 @@ class WebShareServer(private val context: Context) {
                 else -> sendError(sock, 404, "Not found")
             }
         } catch (e: Exception) {
-            if (running) listener?.onLog("Browser transfer note: ${e.message ?: e}")
+            if (running) listener?.onLog("Browser note: ${e.message ?: e}")
         } finally {
             try { sock.close() } catch (_: Throwable) {}
         }
@@ -185,17 +186,16 @@ class WebShareServer(private val context: Context) {
         sb.append("<!doctype html><html><head><meta charset=utf-8>")
             .append("<meta name=viewport content='width=device-width,initial-scale=1'>")
             .append("<title>Cryndal Share</title><style>")
-            .append("body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0d1117;color:#f0f6fc;}")
-            .append("header{padding:22px 20px;background:#161b22;border-bottom:1px solid #30363d;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;}")
-            .append("h1{font-size:21px;margin:0;} .sub{color:#8b949e;font-size:13px;margin-top:4px;}")
-            .append(".btnAll{background:#0ea5a4;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:10px 16px;border-radius:10px;}")
-            .append("main{max-width:780px;margin:0 auto;padding:16px;}")
-            .append(".card{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#161b22;border:1px solid #30363d;border-radius:14px;padding:14px 16px;margin-bottom:10px;}")
+            .append("body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0b1116;color:#f0f6fc;}")
+            .append("header{padding:20px 18px;background:#131b22;border-bottom:1px solid #26323f;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;}")
+            .append("h1{font-size:20px;margin:0;} .sub{color:#8fa3b0;font-size:13px;margin-top:4px;}")
+            .append(".btnAll{background:#009688;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:10px 16px;border-radius:12px;}")
+            .append("main{max-width:760px;margin:0 auto;padding:16px;}")
+            .append(".card{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#131b22;border:1px solid #26323f;border-radius:16px;padding:14px 16px;margin-bottom:10px;}")
             .append(".meta{min-width:0;flex:1;} .nm{font-weight:600;font-size:15px;word-break:break-word;}")
-            .append(".tag{display:inline-block;font-size:11px;font-weight:700;color:#2dd4bf;background:rgba(45,212,191,.12);padding:2px 8px;border-radius:999px;margin-top:6px;margin-right:8px;}")
-            .append(".sz{color:#8b949e;font-size:12px;} .dl{background:#21262d;border:1px solid #30363d;color:#f0f6fc;text-decoration:none;padding:9px 14px;border-radius:10px;font-size:13px;font-weight:600;white-space:nowrap;}")
-            .append(".dl:hover{background:#30363d;}")
-            .append("</style></head><body><header><div><h1>Cryndal Share</h1><div class=sub>${snapshot.size} item(s) ready to download</div></div>")
+            .append(".tag{display:inline-block;font-size:11px;font-weight:700;color:#2dd4bf;background:rgba(45,212,191,.14);padding:2px 8px;border-radius:999px;margin-top:6px;margin-right:8px;}")
+            .append(".sz{color:#8fa3b0;font-size:12px;} .dl{background:#009688;color:#fff;text-decoration:none;padding:9px 15px;border-radius:11px;font-size:13px;font-weight:700;white-space:nowrap;}")
+            .append("</style></head><body><header><div><h1>Cryndal Share</h1><div class=sub>${snapshot.size} item(s) ready for fast download</div></div>")
         if (snapshot.size > 1) {
             sb.append("<a class=btnAll href='/download-all.zip'>Download All (.zip)</a>")
         }
@@ -272,7 +272,7 @@ class WebShareServer(private val context: Context) {
                 sanitizeHeaderName(payload.sendName)
             }
 
-            val raw = BufferedOutputStream(sock.getOutputStream(), 128 * 1024)
+            val raw = BufferedOutputStream(sock.getOutputStream(), TransferProtocol.IO_CHUNK_BYTES)
             val hdr = StringBuilder()
             hdr.append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
             hdr.append("Content-Type: ").append(contentType).append("\r\n")
@@ -299,20 +299,29 @@ class WebShareServer(private val context: Context) {
                             skip -= n
                         }
                     }
-                    val buf = ByteArray(128 * 1024)
+                    val buf = ByteArray(TransferProtocol.IO_CHUNK_BYTES)
                     var remaining = contentLen
                     var done = 0L
                     var lastPost = 0L
+                    var winStart = System.currentTimeMillis()
+                    var winBytes = 0L
+                    var speed = 0L
                     while (remaining > 0) {
                         val n = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
                         if (n <= 0) break
                         raw.write(buf, 0, n)
                         remaining -= n
                         done += n
+                        winBytes += n
                         val now = System.currentTimeMillis()
-                        if (now - lastPost > 120 || remaining == 0L) {
+                        if (now - winStart >= 450L) {
+                            speed = (winBytes * 1000L) / (now - winStart).coerceAtLeast(1L)
+                            winStart = now
+                            winBytes = 0L
+                        }
+                        if (now - lastPost > 100 || remaining == 0L) {
                             lastPost = now
-                            listener?.onProgress(payload.sendName, done, contentLen)
+                            listener?.onProgress(payload.sendName, done, contentLen, speed)
                         }
                     }
                 }
@@ -328,7 +337,7 @@ class WebShareServer(private val context: Context) {
 
     private fun serveAllZip(sock: Socket, headOnly: Boolean) {
         val snapshot = items.toList()
-        val raw = BufferedOutputStream(sock.getOutputStream(), 128 * 1024)
+        val raw = BufferedOutputStream(sock.getOutputStream(), TransferProtocol.IO_CHUNK_BYTES)
         val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n" +
             "Cache-Control: no-store\r\n" +
             "Content-Disposition: attachment; filename=\"CryndalShare.zip\"\r\n" +
@@ -347,7 +356,7 @@ class WebShareServer(private val context: Context) {
                         }
                         zos.putNextEntry(ZipEntry(entryName))
                         FileInputStream(payload.file).use { fis ->
-                            val buf = ByteArray(64 * 1024)
+                            val buf = ByteArray(128 * 1024)
                             while (true) {
                                 val n = fis.read(buf)
                                 if (n <= 0) break

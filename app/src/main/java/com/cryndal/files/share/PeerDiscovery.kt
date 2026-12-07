@@ -8,10 +8,13 @@
 package com.cryndal.files.share
 
 import android.content.Context
+import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -30,11 +33,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Multi-layer peer discovery combining:
- * 1. Android NsdManager (mDNS) service registration & discovery (verified via TCP /cryndal/info)
- * 2. Interface-bound UDP broadcast & unicast ARP pings
- * 3. P2P reverse-announce channel (when sender becomes Group Owner)
- * 4. Parallel TCP /cryndal/info subnet sweep (AP-isolation fallback)
+ * Ultra-fast multi-layer peer discovery:
+ * 1. Gateway IP immediate probe (~20ms detection when joined to Receiver's Hotspot / Wi-Fi AP)
+ * 2. Android NsdManager (mDNS) registration & resolution
+ * 3. Interface-bound UDP broadcast & unicast ARP pings
+ * 4. P2P reverse-announce channel (when Sender became P2P Group Owner)
+ * 5. Parallel TCP subnet sweep fallback (defeats AP-isolation / blocked multicast)
  */
 object PeerDiscovery {
 
@@ -60,6 +64,50 @@ object PeerDiscovery {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * Fast direct check on active Wi-Fi gateway IP(s) and explicit bound Wi-Fi networks.
+     * Detects a Hotspot / LocalOnlyHotspot / P2P host Receiver in ~20-100ms!
+     */
+    suspend fun probeGatewaysNow(
+        context: Context,
+        preferredNetwork: Network? = null,
+        portCandidates: List<Int> = listOf(ShareNetwork.TRANSFER_PORT, ShareNetwork.TRANSFER_PORT + 1)
+    ): List<SharePeer> = withContext(Dispatchers.IO) {
+        val myIps = ShareNetwork.localIps(context).toSet()
+        val gateways = ShareNetwork.findWifiGatewayIps(context)
+            .filter { it !in myIps }
+        if (gateways.isEmpty()) return@withContext emptyList()
+
+        val networks = if (preferredNetwork != null) {
+            listOf(preferredNetwork) + ShareNetwork.allWifiNetworks(context).filter { it != preferredNetwork }
+        } else {
+            ShareNetwork.allWifiNetworks(context)
+        }
+
+        val results = ConcurrentHashMap<String, SharePeer>()
+        coroutineScope {
+            val jobs = gateways.flatMap { gw ->
+                portCandidates.map { port ->
+                    async(Dispatchers.IO) {
+                        val directHit = ShareNetwork.probeReceiver(
+                            context = context,
+                            ip = gw,
+                            port = port,
+                            timeoutMs = 750,
+                            source = PeerSource.GATEWAY,
+                            preferredNetwork = preferredNetwork ?: networks.firstOrNull()
+                        )
+                        if (directHit != null) {
+                            results.putIfAbsent(gw, directHit)
+                        }
+                    }
+                }
+            }
+            jobs.awaitAll()
+        }
+        results.values.toList()
     }
 
     fun announceP2pReceiver(
@@ -157,7 +205,7 @@ object PeerDiscovery {
 
     suspend fun discoverLanPeers(
         context: Context,
-        durationMs: Long = 5000L,
+        durationMs: Long = 4500L,
         allowP2pSubnet: Boolean = false,
         onPeerFound: (SharePeer) -> Unit
     ): List<SharePeer> = withContext(Dispatchers.IO) {
@@ -193,7 +241,7 @@ object PeerDiscovery {
                                         context = context,
                                         ip = host,
                                         port = si.port,
-                                        timeoutMs = 1300,
+                                        timeoutMs = 1100,
                                         source = PeerSource.NSD
                                     )
                                     if (verified != null) {
@@ -228,7 +276,12 @@ object PeerDiscovery {
 
         try {
             coroutineScope {
-                // Fast ARP neighbor probe in parallel immediately
+                // 1) Immediate Gateway IP probe (~20-100ms)
+                launch(Dispatchers.IO) {
+                    probeGatewaysNow(context).forEach { acceptPeer(it) }
+                }
+
+                // 2) Immediate ARP neighbors probe
                 launch(Dispatchers.IO) {
                     val arpTargets = ShareNetwork.arpNeighborIps().filter {
                         it !in myIps && (allowP2pSubnet || !it.startsWith("192.168.49."))
@@ -236,28 +289,28 @@ object PeerDiscovery {
                     for (ip in arpTargets) {
                         if (!isActive) break
                         verifyPool.execute {
-                            val hit = ShareNetwork.probeReceiver(context, ip, ShareNetwork.TRANSFER_PORT, 900, PeerSource.SUBNET)
+                            val hit = ShareNetwork.probeReceiver(context, ip, ShareNetwork.TRANSFER_PORT, 800, PeerSource.SUBNET)
                             if (hit != null) acceptPeer(hit)
                         }
                     }
                 }
 
-                // UDP discovery across all interfaces + ARP neighbors
+                // 3) UDP discovery across all interfaces + ARP neighbors
                 launch(Dispatchers.IO) {
-                    udpScan(context, myIps, extraHosts = ShareNetwork.arpNeighborIps(), timeoutMs = 2400L) { peer ->
+                    udpScan(context, myIps, extraHosts = ShareNetwork.arpNeighborIps(), timeoutMs = 2200L) { peer ->
                         acceptPeer(peer)
                     }
                 }
 
-                // Give UDP / NSD / ARP ~1.5s first; if still empty, also sweep active local subnets
-                delay(1500)
+                // 4) Give fast paths ~1.1s; if still empty, sweep active local subnets
+                delay(1100)
                 currentCoroutineContext().ensureActive()
                 if (found.isEmpty()) {
                     tcpSubnetScan(
                         context = context,
                         myIps = myIps,
                         allowP2pSubnet = allowP2pSubnet,
-                        timeoutMs = (durationMs - 1500L).coerceAtLeast(2500L)
+                        timeoutMs = (durationMs - 1100L).coerceAtLeast(2500L)
                     ) { peer ->
                         acceptPeer(peer)
                     }
@@ -285,20 +338,20 @@ object PeerDiscovery {
         try {
             DatagramSocket().apply {
                 broadcast = true
-                soTimeout = 150
+                soTimeout = 140
                 sockets.add(this)
             }
             for (ip in ShareNetwork.localIps(context)) {
                 try {
                     DatagramSocket(0, InetAddress.getByName(ip)).apply {
                         broadcast = true
-                        soTimeout = 150
+                        soTimeout = 140
                         sockets.add(this)
                     }
                 } catch (_: Throwable) {}
             }
 
-            val targets = ArrayList<InetAddress>(ShareNetwork.broadcastAddresses())
+            val targets = ArrayList<InetAddress>(ShareNetwork.broadcastAddresses(context))
             for (h in extraHosts) {
                 try {
                     val a = InetAddress.getByName(h)
@@ -316,8 +369,8 @@ object PeerDiscovery {
                         } catch (_: Throwable) {}
                     }
                 }
-                val roundEnd = System.currentTimeMillis() + 600L
-                val buf = ByteArray(512)
+                val roundEnd = System.currentTimeMillis() + 550L
+                val buf = ByteArray(1024)
                 while (System.currentTimeMillis() < roundEnd && System.currentTimeMillis() < deadline && isActive) {
                     for (sock in sockets) {
                         val pkt = DatagramPacket(buf, buf.size)
@@ -327,13 +380,25 @@ object PeerDiscovery {
                             continue
                         }
                         val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
-                        if (!text.startsWith("CRYNDAL_V2_HERE|")) continue
-                        val parts = text.split("|", limit = 3)
+                        if (!text.startsWith("CRYNDAL_V2_HERE|") && !text.startsWith("CRYNDAL_V3_HERE|")) continue
+                        val parts = text.split("|")
                         val name = ShareNetwork.cleanName(parts.getOrNull(1))
                         val port = parts.getOrNull(2)?.toIntOrNull() ?: continue
                         val ip = pkt.address?.hostAddress ?: continue
+                        val ssid = parts.getOrNull(3)?.let { ShareNetwork.decodeNameB64(it) }?.takeIf { it.isNotBlank() }
+                        val pass = parts.getOrNull(4)?.let { ShareNetwork.decodeNameB64(it) }
                         if (ip !in myIps) {
-                            onFound(SharePeer("$ip:$port", name, ip, port, PeerSource.UDP))
+                            onFound(
+                                SharePeer(
+                                    id = "$ip:$port",
+                                    name = name,
+                                    ip = ip,
+                                    port = port,
+                                    source = PeerSource.UDP,
+                                    ssid = ssid,
+                                    passphrase = pass
+                                )
+                            )
                         }
                     }
                 }
@@ -356,6 +421,9 @@ object PeerDiscovery {
         onFound: (SharePeer) -> Unit
     ) {
         val targets = LinkedHashSet<String>()
+        for (gw in ShareNetwork.findWifiGatewayIps(context)) {
+            if (gw !in myIps) targets.add(gw)
+        }
         for (arp in ShareNetwork.arpNeighborIps()) {
             if (arp !in myIps && (allowP2pSubnet || !arp.startsWith("192.168.49."))) targets.add(arp)
         }
@@ -365,7 +433,10 @@ object PeerDiscovery {
             ShareNetwork.subnetPrefix(iface.ip)?.let { prefixes.add(it) }
         }
         for (p in prefixes) {
-            for (host in 1..254) {
+            if ("${p}1" !in myIps) targets.add("${p}1")
+        }
+        for (p in prefixes) {
+            for (host in 2..254) {
                 val candidate = "$p$host"
                 if (candidate !in myIps) targets.add(candidate)
             }

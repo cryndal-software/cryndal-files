@@ -8,13 +8,17 @@
 package com.cryndal.files.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.wifi.p2p.WifiP2pDevice
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.share.HotspotCredentials
+import com.cryndal.files.share.HotspotLinkManager
 import com.cryndal.files.share.IncomingTransferOffer
 import com.cryndal.files.share.LocalInterfaceIp
 import com.cryndal.files.share.PeerDiscovery
+import com.cryndal.files.share.QrCode
 import com.cryndal.files.share.ReceivedShareFile
 import com.cryndal.files.share.ShareNetwork
 import com.cryndal.files.share.TransferProgress
@@ -35,11 +39,17 @@ data class ReceiveUiState(
     val localInterfaces: List<LocalInterfaceIp> = emptyList(),
     val noNetwork: Boolean = false,
     val autoAccept: Boolean = false,
+    val hotspotActive: Boolean = false,
+    val hotspotBusy: Boolean = false,
+    val hotspotCreds: HotspotCredentials? = null,
+    val wifiQrBitmap: Bitmap? = null,
+    val hotspotHint: String? = null,
+    val needsLocationToggle: Boolean = false,
     val pendingOffer: IncomingTransferOffer? = null,
     val progress: TransferProgress? = null,
     val progressLabel: String = "",
     val receivedFiles: List<ReceivedShareFile> = emptyList(),
-    val port: Int = -1,
+    val port: Int = ShareNetwork.TRANSFER_PORT,
     val requestPermissionNonce: Int = 0,
     val toastMessage: String? = null
 )
@@ -49,11 +59,14 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
     private val ctx get() = getApplication<Application>()
     private val server = TransferServer(ctx)
     private val direct = WifiDirectController(ctx)
+    private val hotspotLink = HotspotLinkManager(ctx)
+    private var wifiWatcher: AutoCloseable? = null
 
     private val _state = MutableStateFlow(
         ReceiveUiState(
             deviceName = ShareNetwork.deviceName(ctx),
-            localInterfaces = ShareNetwork.localInterfaces(ctx)
+            localInterfaces = ShareNetwork.localInterfaces(ctx),
+            needsLocationToggle = !ShareNetwork.isLocationEnabled(ctx)
         )
     )
     val state: StateFlow<ReceiveUiState> = _state.asStateFlow()
@@ -62,23 +75,32 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
         direct.listener = object : WifiDirectController.Listener {
             override fun onPeersChanged(peers: List<WifiP2pDevice>) {}
 
+            override fun onGroupCredentialsReady(credentials: HotspotCredentials) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    if (_state.value.hotspotCreds == null) {
+                        applyHotspotCredentials(credentials)
+                    }
+                    refreshNetworkInfo()
+                }
+            }
+
             override fun onGroupConnected(groupOwnerIp: String?, isGroupOwner: Boolean) {
                 viewModelScope.launch(Dispatchers.IO) {
-                    val p2pIp = ShareNetwork.waitForP2pLocalIp(timeoutMs = 8000L)
+                    val p2pIp = ShareNetwork.waitForP2pLocalIp(timeoutMs = 7000L)
                     refreshNetworkInfo()
                     val roleMsg = if (isGroupOwner) {
-                        "Wi-Fi Direct phone connected (Group Owner). Ready to receive."
+                        "Peer connected directly. Ready to receive."
                     } else {
-                        "Joined Wi-Fi Direct group. Announcing to sender…"
+                        "Linked to sender group. Announcing receiver…"
                     }
-                    _state.update { it.copy(statusText = roleMsg, wifiDirectStatus = "Wi-Fi Direct connected") }
+                    _state.update { it.copy(statusText = roleMsg, wifiDirectStatus = "Direct Link Active") }
 
                     if (!isGroupOwner && !groupOwnerIp.isNullOrBlank()) {
                         val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
                         val name = _state.value.deviceName
                         repeat(10) {
                             PeerDiscovery.announceP2pReceiver(ctx, groupOwnerIp, name, port, p2pIp)
-                            delay(850)
+                            delay(800)
                         }
                     }
                 }
@@ -101,18 +123,18 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
             override fun onOfferCancelled(offerId: String) {
                 _state.update { st ->
                     if (st.pendingOffer?.offerId == offerId) {
-                        st.copy(pendingOffer = null, toastMessage = "Sender cancelled the transfer")
+                        st.copy(pendingOffer = null, toastMessage = "Sender cancelled the request")
                     } else st
                 }
             }
 
             override fun onProgress(progress: TransferProgress) {
                 val speed = if (progress.speedBytesPerSec > 0) "${FileUtils.formatSize(progress.speedBytesPerSec)}/s" else ""
-                val pct = if (progress.bytesTotal > 0) "${progress.percent}%" else FileUtils.formatSize(progress.bytesDone)
+                val pct = "${progress.percent}%"
                 _state.update {
                     it.copy(
                         progress = progress,
-                        progressLabel = "${progress.currentName}  •  $pct  $speed".trim()
+                        progressLabel = "${progress.currentName} • $pct $speed".trim()
                     )
                 }
             }
@@ -123,14 +145,18 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
                         receivedFiles = listOf(item) + it.receivedFiles,
                         progress = null,
                         progressLabel = "",
-                        toastMessage = "Received: ${item.name}"
+                        toastMessage = "Saved: ${item.name}"
                     )
                 }
             }
         }
 
+        wifiWatcher = HotspotLinkManager.observeWifiChanges(ctx) {
+            refreshNetworkInfo()
+        }
+
         startServer()
-        startWifiDirect()
+        startDiscoveryAndHotspot()
     }
 
     private fun startServer() {
@@ -143,24 +169,101 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun startWifiDirect() {
-        if (!direct.isSupported()) {
-            _state.update {
-                it.copy(wifiDirectStatus = "Wi-Fi Direct unavailable — Same Wi-Fi is still active")
-            }
-            return
-        }
+    fun startDiscoveryAndHotspot() {
+        _state.update { it.copy(needsLocationToggle = !ShareNetwork.isLocationEnabled(ctx)) }
         if (!WifiDirectController.hasPermissions(ctx)) {
             _state.update {
                 it.copy(
-                    wifiDirectStatus = "Allow nearby Wi-Fi permission to receive via Wi-Fi Direct",
+                    wifiDirectStatus = "Allow Nearby Wi-Fi permission to activate Offline Hotspot & Radar",
                     requestPermissionNonce = it.requestPermissionNonce + 1
                 )
             }
             return
         }
+
         val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
-        direct.startReceiverGroup(_state.value.deviceName, port)
+        val devName = _state.value.deviceName
+
+        // Register NSD/P2P radar & try LocalOnlyHotspot (API 26+) first for instant SHAREit-style AP
+        if (hotspotLink.isHotspotSupported()) {
+            startOfflineHotspotInternal(devName, port, fallbackToP2pGroup = true)
+        } else {
+            direct.startReceiverGroup(devName, port)
+        }
+    }
+
+    fun toggleOfflineHotspot() {
+        if (_state.value.hotspotBusy) return
+        if (_state.value.hotspotActive) {
+            hotspotLink.stopOfflineHotspot()
+            server.setHotspotCredentials(null)
+            _state.update {
+                it.copy(
+                    hotspotActive = false,
+                    hotspotCreds = null,
+                    wifiQrBitmap = null,
+                    hotspotHint = "Offline Hotspot turned off"
+                )
+            }
+            refreshNetworkInfo()
+        } else {
+            if (!WifiDirectController.hasPermissions(ctx)) {
+                _state.update { it.copy(requestPermissionNonce = it.requestPermissionNonce + 1) }
+                return
+            }
+            val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
+            startOfflineHotspotInternal(_state.value.deviceName, port, fallbackToP2pGroup = true)
+        }
+    }
+
+    private fun startOfflineHotspotInternal(deviceName: String, port: Int, fallbackToP2pGroup: Boolean) {
+        viewModelScope.launch {
+            _state.update { it.copy(hotspotBusy = true, hotspotHint = "Creating fast offline Wi-Fi hotspot…") }
+            when (val res = hotspotLink.startOfflineHotspot(port)) {
+                is HotspotLinkManager.HotspotStartResult.Started -> {
+                    applyHotspotCredentials(res.credentials)
+                    direct.registerReceiverService(
+                        deviceName = deviceName,
+                        transferPort = port,
+                        ssid = res.credentials.ssid,
+                        passphrase = res.credentials.passphrase,
+                        hostIp = res.credentials.ip
+                    )
+                    refreshNetworkInfo()
+                    _state.update {
+                        it.copy(
+                            hotspotActive = true,
+                            hotspotBusy = false,
+                            wifiDirectStatus = "Offline Hotspot Ready",
+                            hotspotHint = "Sender will auto-detect or can scan Wi-Fi QR below"
+                        )
+                    }
+                }
+                is HotspotLinkManager.HotspotStartResult.Failed -> {
+                    _state.update {
+                        it.copy(
+                            hotspotActive = false,
+                            hotspotBusy = false,
+                            hotspotHint = res.reason
+                        )
+                    }
+                    if (fallbackToP2pGroup && direct.isSupported()) {
+                        direct.startReceiverGroup(deviceName, port)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyHotspotCredentials(creds: HotspotCredentials) {
+        server.setHotspotCredentials(creds)
+        val qr = QrCode.renderBitmap(creds.wifiQrPayload(), targetSizePx = 560)
+        _state.update {
+            it.copy(
+                hotspotCreds = creds,
+                wifiQrBitmap = qr
+            )
+        }
     }
 
     fun acceptPendingOffer() {
@@ -182,14 +285,16 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshNetworkInfo() {
         val ifaces = ShareNetwork.localInterfaces(ctx)
+        val locOk = ShareNetwork.isLocationEnabled(ctx)
         _state.update {
             it.copy(
                 localInterfaces = ifaces,
-                noNetwork = ifaces.isEmpty(),
-                statusText = if (ifaces.isEmpty()) {
-                    "No Wi-Fi / Hotspot IP detected yet. Connect Wi-Fi, turn on Hotspot, or use Wi-Fi Direct."
+                noNetwork = ifaces.isEmpty() && it.hotspotCreds == null,
+                needsLocationToggle = !locOk,
+                statusText = if (ifaces.isEmpty() && it.hotspotCreds == null) {
+                    "Enable Wi-Fi or tap Start Offline Hotspot so Sender can connect."
                 } else {
-                    "Ready to receive files & apps. Keep this screen open."
+                    "Ready to receive at full Wi-Fi speed."
                 }
             )
         }
@@ -199,10 +304,12 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
         val clean = ShareNetwork.cleanName(name)
         ShareNetwork.setDeviceName(ctx, clean)
         _state.update { it.copy(deviceName = clean) }
+        val creds = _state.value.hotspotCreds
         server.stop()
         startServer()
+        if (creds != null) server.setHotspotCredentials(creds)
         val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
-        direct.registerReceiverService(clean, port)
+        direct.registerReceiverService(clean, port, creds?.ssid, creds?.passphrase, creds?.ip)
     }
 
     fun clearToast() {
@@ -215,6 +322,9 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        try { wifiWatcher?.close() } catch (_: Throwable) {}
+        wifiWatcher = null
+        hotspotLink.stopOfflineHotspot()
         server.stop()
         direct.close()
     }

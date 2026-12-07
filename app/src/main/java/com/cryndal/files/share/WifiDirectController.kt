@@ -26,15 +26,26 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Clean Wi-Fi Direct (P2P) session controller with Wi-Fi Direct DNS-SD service naming
- * (so Cryndal shows the peer's chosen Cryndal Share name instead of only hardware model name)
- * and reliable PBC / stale-group handling.
+ * Wi-Fi Direct DNS-SD service publisher & group manager.
+ * Publishes Cryndal's display name + SoftAP SSID/Passphrase/IP/Port in DNS-SD TXT records
+ * so Senders can display real device names and join cleanly via WifiNetworkSpecifier (API 29+)
+ * or WifiP2pConfig without fragile WPS PBC hangs.
  */
 class WifiDirectController(private val context: Context) {
 
+    data class DiscoveredService(
+        val deviceAddress: String,
+        val cryndalName: String,
+        val port: Int,
+        val ssid: String? = null,
+        val passphrase: String? = null,
+        val hostIp: String? = null
+    )
+
     interface Listener {
         fun onPeersChanged(peers: List<WifiP2pDevice>)
-        fun onCryndalServiceResolved(deviceAddress: String, cryndalName: String, port: Int) {}
+        fun onCryndalServiceResolved(service: DiscoveredService) {}
+        fun onGroupCredentialsReady(credentials: HotspotCredentials) {}
         fun onGroupConnected(groupOwnerIp: String?, isGroupOwner: Boolean)
         fun onStatusChanged(text: String)
     }
@@ -197,32 +208,48 @@ class WifiDirectController(private val context: Context) {
                 return@requestConnectionInfo
             }
             if (attempt < 16 && !connectedReported) {
-                handler.postDelayed({ pollConnectionInfo(attempt + 1, forceNotify) }, 550)
+                handler.postDelayed({ pollConnectionInfo(attempt + 1, forceNotify) }, 500)
             }
         }
     }
 
     /**
-     * Registers Cryndal's Wi-Fi Direct DNS-SD TXT service so peers see the exact Cryndal name.
+     * Publishes DNS-SD TXT beacon containing Cryndal Name and optional SoftAP SSID/Passphrase/IP.
      */
     @SuppressLint("MissingPermission")
-    fun registerReceiverService(deviceName: String, transferPort: Int) {
+    fun registerReceiverService(
+        deviceName: String,
+        transferPort: Int,
+        ssid: String? = null,
+        passphrase: String? = null,
+        hostIp: String? = null
+    ) {
         if (!isSupported()) return
+        startListening()
         val m = manager ?: return
         val c = channel ?: return
         val clean = ShareNetwork.cleanName(deviceName)
         val port = if (transferPort > 0) transferPort else ShareNetwork.TRANSFER_PORT
-        val info = WifiP2pDnsSdServiceInfo.newInstance(
-            P2P_SERVICE_INSTANCE,
-            P2P_SERVICE_TYPE,
-            mapOf("name" to clean, "port" to port.toString(), "v" to "2")
-        )
+        val txt = LinkedHashMap<String, String>().apply {
+            put("n", clean)
+            put("p", port.toString())
+            put("v", "3")
+            if (!ssid.isNullOrBlank()) put("s", ssid)
+            if (!passphrase.isNullOrBlank()) put("k", passphrase)
+            if (!hostIp.isNullOrBlank()) put("i", hostIp)
+        }
+        val info = WifiP2pDnsSdServiceInfo.newInstance(P2P_SERVICE_INSTANCE, P2P_SERVICE_TYPE, txt)
         val prev = localService
         localService = info
         fun addNow() {
             try {
                 m.addLocalService(c, info, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {}
+                    override fun onSuccess() {
+                        // Make device discoverable over P2P radio without claiming SoftAP if LOHS is used
+                        try {
+                            m.discoverPeers(c, null)
+                        } catch (_: Throwable) {}
+                    }
                     override fun onFailure(reason: Int) {}
                 })
             } catch (_: Throwable) {}
@@ -242,12 +269,13 @@ class WifiDirectController(private val context: Context) {
     }
 
     /**
-     * Clears any stale group first, publishes DNS-SD name service, and starts a fresh receiver group.
+     * Fallback/classic Wi-Fi Direct Group Owner mode: creates a P2P SoftAP group, extracts
+     * networkName (SSID) & passphrase via requestGroupInfo, and broadcasts them over DNS-SD.
      */
     @SuppressLint("MissingPermission")
     fun startReceiverGroup(deviceName: String = "Android", transferPort: Int = ShareNetwork.TRANSFER_PORT) {
         if (!isSupported()) {
-            listener?.onStatusChanged("Wi-Fi Direct not supported on this device")
+            listener?.onStatusChanged("Wi-Fi Direct unavailable")
             return
         }
         startListening()
@@ -258,38 +286,50 @@ class WifiDirectController(private val context: Context) {
             if (existing != null) {
                 m.removeGroup(c, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() {
-                        handler.postDelayed({ createFreshGroup(retry = 0) }, 500)
+                        handler.postDelayed({ createFreshGroup(deviceName, transferPort, retry = 0) }, 450)
                     }
                     override fun onFailure(reason: Int) {
-                        handler.postDelayed({ createFreshGroup(retry = 0) }, 350)
+                        handler.postDelayed({ createFreshGroup(deviceName, transferPort, retry = 0) }, 350)
                     }
                 })
             } else {
-                createFreshGroup(retry = 0)
+                createFreshGroup(deviceName, transferPort, retry = 0)
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun createFreshGroup(retry: Int) {
+    private fun createFreshGroup(deviceName: String, transferPort: Int, retry: Int) {
         val m = manager ?: return
         val c = channel ?: return
         try {
             m.createGroup(c, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    listener?.onStatusChanged("Visible for Wi-Fi Direct")
+                    listener?.onStatusChanged("Wi-Fi Direct AP ready")
+                    // Query generated SoftAP SSID & passphrase and publish in DNS-SD TXT
+                    handler.postDelayed({
+                        try {
+                            m.requestGroupInfo(c) { grp ->
+                                val ssid = grp?.networkName
+                                val pass = grp?.passphrase
+                                val ip = ShareNetwork.p2pLocalIp() ?: "192.168.49.1"
+                                if (!ssid.isNullOrBlank() && pass != null) {
+                                    registerReceiverService(deviceName, transferPort, ssid, pass, ip)
+                                    listener?.onGroupCredentialsReady(
+                                        HotspotCredentials(ssid, pass, ip, transferPort, isP2pGroup = true)
+                                    )
+                                }
+                            }
+                        } catch (_: Throwable) {}
+                    }, 400)
                 }
 
                 override fun onFailure(reason: Int) {
                     if (reason == WifiP2pManager.BUSY && retry < 2) {
-                        handler.postDelayed({ createFreshGroup(retry + 1) }, 900)
+                        handler.postDelayed({ createFreshGroup(deviceName, transferPort, retry + 1) }, 850)
                         return
                     }
-                    val msg = when (reason) {
-                        WifiP2pManager.BUSY -> "Wi-Fi Direct busy — toggle Wi-Fi if peer can't join"
-                        else -> "Wi-Fi Direct ready (fallback Same Wi-Fi available)"
-                    }
-                    listener?.onStatusChanged(msg)
+                    listener?.onStatusChanged("Ready on Wi-Fi / Hotspot")
                 }
             })
         } catch (t: Throwable) {
@@ -300,7 +340,7 @@ class WifiDirectController(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun scanPeers() {
         if (!isSupported()) {
-            listener?.onStatusChanged("Wi-Fi Direct not supported — switch to Same Wi-Fi")
+            listener?.onStatusChanged("Wi-Fi Direct unavailable")
             return
         }
         startListening()
@@ -314,9 +354,22 @@ class WifiDirectController(private val context: Context) {
                 { _, _, _ -> },
                 { _, txtMap, srcDevice ->
                     val addr = srcDevice?.deviceAddress ?: return@setDnsSdResponseListeners
-                    val cname = txtMap["name"]?.let { ShareNetwork.cleanName(it) } ?: return@setDnsSdResponseListeners
-                    val cport = txtMap["port"]?.toIntOrNull() ?: ShareNetwork.TRANSFER_PORT
-                    listener?.onCryndalServiceResolved(addr, cname, cport)
+                    val cname = (txtMap["n"] ?: txtMap["name"])?.let { ShareNetwork.cleanName(it) }
+                        ?: return@setDnsSdResponseListeners
+                    val cport = (txtMap["p"] ?: txtMap["port"])?.toIntOrNull() ?: ShareNetwork.TRANSFER_PORT
+                    val ssid = txtMap["s"]?.takeIf { it.isNotBlank() }
+                    val pass = txtMap["k"]?.takeIf { it.isNotBlank() }
+                    val ip = txtMap["i"]?.takeIf { ShareNetwork.isLanIpv4(it) }
+                    listener?.onCryndalServiceResolved(
+                        DiscoveredService(
+                            deviceAddress = addr,
+                            cryndalName = cname,
+                            port = cport,
+                            ssid = ssid,
+                            passphrase = pass,
+                            hostIp = ip
+                        )
+                    )
                 }
             )
             serviceRequest?.let { oldReq ->
@@ -349,8 +402,8 @@ class WifiDirectController(private val context: Context) {
                 override fun onFailure(reason: Int) {
                     val hint = when (reason) {
                         WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct unsupported"
-                        WifiP2pManager.BUSY -> "Wi-Fi Direct busy — tap Scan again"
-                        else -> "Turn Wi-Fi & Location ON, then tap Scan"
+                        WifiP2pManager.BUSY -> "Wi-Fi Direct busy — tap Rescan"
+                        else -> "Ensure Wi-Fi & Location are ON"
                     }
                     listener?.onStatusChanged(hint)
                 }
@@ -360,8 +413,16 @@ class WifiDirectController(private val context: Context) {
         }
     }
 
+    /**
+     * Connects to a Wi-Fi Direct peer. If SoftAP credentials were discovered (API 29+), uses
+     * passphrase join (no WPS PBC hang); otherwise cleans stale groups and uses PBC.
+     */
     @SuppressLint("MissingPermission")
-    fun connectToPeer(device: WifiP2pDevice) {
+    fun connectToPeer(
+        device: WifiP2pDevice,
+        knownSsid: String? = null,
+        knownPassphrase: String? = null
+    ) {
         if (!isSupported()) return
         val m = manager ?: return
         val c = channel ?: return
@@ -369,10 +430,18 @@ class WifiDirectController(private val context: Context) {
         fun doConnect() {
             connectedReported = false
             lastOwnerIp = null
-            val config = WifiP2pConfig().apply {
-                deviceAddress = device.deviceAddress
-                wps.setup = WpsInfo.PBC
-                groupOwnerIntent = 0 // Prefer receiver to stay Group Owner (192.168.49.1)
+            val config = if (Build.VERSION.SDK_INT >= 29 && !knownSsid.isNullOrBlank() && !knownPassphrase.isNullOrBlank()) {
+                WifiP2pConfig.Builder()
+                    .setNetworkName(knownSsid)
+                    .setPassphrase(knownPassphrase)
+                    .enablePersistentMode(false)
+                    .build()
+            } else {
+                WifiP2pConfig().apply {
+                    deviceAddress = device.deviceAddress
+                    wps.setup = WpsInfo.PBC
+                    groupOwnerIntent = 0
+                }
             }
             try {
                 m.connect(c, config, object : WifiP2pManager.ActionListener {
@@ -381,7 +450,7 @@ class WifiDirectController(private val context: Context) {
                     }
 
                     override fun onFailure(reason: Int) {
-                        listener?.onStatusChanged("Could not connect (code $reason). Retry or use Same Wi-Fi.")
+                        listener?.onStatusChanged("Could not link (code $reason). Try Same Wi-Fi or Hotspot.")
                     }
                 })
             } catch (t: Throwable) {
@@ -389,10 +458,9 @@ class WifiDirectController(private val context: Context) {
             }
             pollCount = 0
             handler.removeCallbacks(watchRunnable)
-            handler.postDelayed(watchRunnable, 600)
+            handler.postDelayed(watchRunnable, 550)
         }
 
-        // First check if a P2P group is ALREADY formed with this target device!
         m.requestGroupInfo(c) { grp ->
             val alreadyInGroup = grp != null && (
                 grp.owner?.deviceAddress == device.deviceAddress ||
@@ -401,7 +469,7 @@ class WifiDirectController(private val context: Context) {
             if (alreadyInGroup || device.status == WifiP2pDevice.CONNECTED) {
                 queryConnectionNow(onNotConnected = {
                     m.removeGroup(c, object : WifiP2pManager.ActionListener {
-                        override fun onSuccess() { handler.postDelayed({ doConnect() }, 450) }
+                        override fun onSuccess() { handler.postDelayed({ doConnect() }, 400) }
                         override fun onFailure(reason: Int) { doConnect() }
                     })
                 })
@@ -410,7 +478,7 @@ class WifiDirectController(private val context: Context) {
 
             if (grp != null) {
                 m.removeGroup(c, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() { handler.postDelayed({ doConnect() }, 450) }
+                    override fun onSuccess() { handler.postDelayed({ doConnect() }, 400) }
                     override fun onFailure(reason: Int) { doConnect() }
                 })
             } else if (device.status == WifiP2pDevice.INVITED) {
@@ -429,7 +497,7 @@ class WifiDirectController(private val context: Context) {
             pollCount++
             if (connectedReported || pollCount > 24) return
             pollConnectionInfo(0, forceNotify = false)
-            handler.postDelayed(this, 750)
+            handler.postDelayed(this, 700)
         }
     }
 

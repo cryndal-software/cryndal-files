@@ -10,6 +10,9 @@ package com.cryndal.files.share
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -29,12 +32,21 @@ import java.util.zip.ZipInputStream
 class ShareProtocolTest {
 
     @Test
-    fun qrCode_encodesAndRendersValidFinderAndBitmap() {
-        val url = "http://192.168.43.1:8098"
+    fun qrCode_encodesWifiCredentialsAndHttpUrl() {
+        val creds = HotspotCredentials(
+            ssid = "AndroidShare_4821",
+            passphrase = "pass;word:123",
+            ip = "192.168.144.1",
+            port = 8098
+        )
+        val wifiQr = creds.wifiQrPayload()
+        assertEquals("WIFI:T:WPA;S:AndroidShare_4821;P:pass\\;word\\:123;;", wifiQr)
+        assertNotNull(QrCode.renderBitmap(wifiQr, targetSizePx = 420))
+
+        val url = "http://192.168.144.1:8098"
         val matrix = QrCode.encode(url)
         assertNotNull(matrix)
         assertTrue(matrix!!.size >= 21)
-        // Top-left 7x7 finder corners must be dark
         assertTrue(matrix.get(0, 0))
         assertTrue(matrix.get(6, 0))
         assertTrue(matrix.get(0, 6))
@@ -45,14 +57,21 @@ class ShareProtocolTest {
     }
 
     @Test
-    fun transferServer_offerAcceptAndUploadRoundtrip(): Unit = runBlocking {
+    fun transferServer_csh3PersistentMultiFileAndFolderRoundtrip(): Unit = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val srcFile = File(ctx.cacheDir, "test_payload_${System.currentTimeMillis()}.bin")
-        val payloadBytes = ByteArray(128 * 1024) { (it % 251).toByte() }
-        srcFile.writeBytes(payloadBytes)
+        val srcFile1 = File(ctx.cacheDir, "turbo_a_${System.currentTimeMillis()}.bin")
+        val payload1 = ByteArray(256 * 1024) { (it % 251).toByte() }
+        srcFile1.writeBytes(payload1)
 
-        val savedLatch = CountDownLatch(1)
-        var savedFile: ReceivedShareFile? = null
+        val srcFile2 = File(ctx.cacheDir, "turbo_b_${System.currentTimeMillis()}.txt")
+        val payload2Text = "Cryndal TurboShare CSH3 Multi-Item Stream!"
+        srcFile2.writeText(payload2Text)
+
+        val srcFolder = File(ctx.cacheDir, "turbo_folder_${System.currentTimeMillis()}").apply { mkdirs() }
+        File(srcFolder, "inside.txt").writeText("Folder inner content")
+
+        val savedLatch = CountDownLatch(3)
+        val savedFiles = ArrayList<ReceivedShareFile>()
         var receivedOffer: IncomingTransferOffer? = null
 
         val server = TransferServer(ctx)
@@ -64,54 +83,63 @@ class ShareProtocolTest {
             }
             override fun onProgress(progress: TransferProgress) {}
             override fun onFileSaved(item: ReceivedShareFile) {
-                savedFile = item
+                synchronized(savedFiles) { savedFiles.add(item) }
                 savedLatch.countDown()
             }
         }
 
-        val port = server.start("TestReceiver", 18095)
+        val port = server.start("TurboReceiver", 18095)
         try {
             val probed = ShareNetwork.probeReceiver(ctx, "127.0.0.1", port, timeoutMs = 2000)
             assertNotNull(probed)
-            assertEquals("TestReceiver", probed!!.name)
+            assertEquals("TurboReceiver", probed!!.name)
 
-            val item = ShareQueuedItem(
-                id = "file:${srcFile.absolutePath}",
-                displayName = srcFile.name,
-                sendFileName = srcFile.name,
-                path = srcFile.absolutePath,
-                sizeBytes = srcFile.length(),
-                kind = ShareItemKind.FILE
+            val items = listOf(
+                ShareQueuedItem("1", srcFile1.name, srcFile1.name, srcFile1.absolutePath, srcFile1.length(), ShareItemKind.FILE),
+                ShareQueuedItem("2", srcFile2.name, srcFile2.name, srcFile2.absolutePath, srcFile2.length(), ShareItemKind.FILE),
+                ShareQueuedItem("3", srcFolder.name, "${srcFolder.name}.zip", srcFolder.absolutePath, 0L, ShareItemKind.FOLDER)
             )
             var waitingTriggered = false
+            val progressReports = ArrayList<TransferProgress>()
+
             val res = TransferClient.sendAll(
                 context = ctx,
                 peer = probed,
-                items = listOf(item),
-                senderName = "TestSender",
+                items = items,
+                senderName = "TurboSender",
                 requireAcceptHandshake = true,
                 onWaitingForAccept = { waitingTriggered = true },
                 onItemPreparing = { _, _, _ -> },
-                onProgress = {}
+                onProgress = { progressReports.add(it) }
             )
 
             assertTrue(waitingTriggered)
             assertNotNull(receivedOffer)
-            assertEquals("TestSender", receivedOffer!!.senderName)
-            assertEquals(1, res.succeeded)
+            assertEquals("TurboSender", receivedOffer!!.senderName)
+            assertEquals(3, receivedOffer!!.itemCount)
+            assertEquals(3, res.succeeded)
             assertTrue(res.failed.isEmpty())
-            assertTrue(savedLatch.await(5, TimeUnit.SECONDS))
-            assertNotNull(savedFile)
-            assertEquals(payloadBytes.size.toLong(), savedFile!!.size)
-            savedFile!!.file?.delete()
+            assertTrue(progressReports.isNotEmpty())
+            assertTrue(savedLatch.await(8, TimeUnit.SECONDS))
+            assertEquals(3, savedFiles.size)
+
+            val firstSaved = savedFiles[0].file
+            assertNotNull(firstSaved)
+            assertArrayEquals(payload1, firstSaved!!.readBytes())
+            val secondSaved = savedFiles[1].file
+            assertEquals(payload2Text, secondSaved!!.readText())
+
+            savedFiles.forEach { it.file?.delete() }
         } finally {
             server.stop()
-            srcFile.delete()
+            srcFile1.delete()
+            srcFile2.delete()
+            srcFolder.deleteRecursively()
         }
     }
 
     @Test
-    fun transferServer_offerDeclinedStopsTransfer(): Unit = runBlocking {
+    fun transferServer_offerDeclinedStopsImmediately(): Unit = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val srcFile = File(ctx.cacheDir, "decline_test_${System.currentTimeMillis()}.txt")
         srcFile.writeText("hello")
@@ -155,6 +183,31 @@ class ShareProtocolTest {
     }
 
     @Test
+    fun transferServer_cryndal3ProbeExposesHotspotCredentials() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val server = TransferServer(ctx)
+        val port = server.start("CredHost", 18135)
+        try {
+            server.setHotspotCredentials(
+                HotspotCredentials(
+                    ssid = "AndroidShare_9911",
+                    passphrase = "secretPass2026",
+                    ip = "192.168.43.1",
+                    port = port
+                )
+            )
+            val peer = ShareNetwork.probeReceiver(ctx, "127.0.0.1", port, timeoutMs = 1500)
+            assertNotNull(peer)
+            assertEquals("CredHost", peer!!.name)
+            assertEquals("AndroidShare_9911", peer.ssid)
+            assertEquals("secretPass2026", peer.passphrase)
+            assertTrue(peer.hasHotspotCredentials)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun webShareServer_servesIndexSingleFileRangeAndAllZip() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val f1 = File(ctx.cacheDir, "web_a_${System.currentTimeMillis()}.txt").apply {
@@ -173,7 +226,6 @@ class ShareProtocolTest {
         )
         val port = web.start(18098)
         try {
-            // 1. Index HTML
             val idxConn = URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
             assertEquals(200, idxConn.responseCode)
             val html = idxConn.inputStream.bufferedReader().readText()
@@ -181,7 +233,6 @@ class ShareProtocolTest {
             assertTrue(html.contains(f1.name))
             assertTrue(html.contains("/download-all.zip"))
 
-            // 2. Single file download with Range
             val rangeConn = (URL("http://127.0.0.1:$port/f/0").openConnection() as HttpURLConnection).apply {
                 setRequestProperty("Range", "bytes=0-6")
             }
@@ -189,7 +240,6 @@ class ShareProtocolTest {
             val partial = rangeConn.inputStream.bufferedReader().readText()
             assertEquals("Cryndal", partial)
 
-            // 3. Download All ZIP
             val zipConn = URL("http://127.0.0.1:$port/download-all.zip").openConnection() as HttpURLConnection
             assertEquals(200, zipConn.responseCode)
             val entries = ArrayList<String>()
@@ -206,5 +256,25 @@ class ShareProtocolTest {
             f1.delete()
             f2.delete()
         }
+    }
+
+    @Test
+    fun shareQueuedItem_kotlinxSerializationRoundtrip() {
+        val original = listOf(
+            ShareQueuedItem(
+                id = "app:com.example.demo",
+                displayName = "Demo App",
+                sendFileName = "Demo_App_v2.0.apks",
+                path = "/data/app/base.apk",
+                sizeBytes = 1234567L,
+                kind = ShareItemKind.APP,
+                packageName = "com.example.demo",
+                versionName = "2.0",
+                splitPaths = listOf("/data/app/split_arm64.apk")
+            )
+        )
+        val json = Json.encodeToString(original)
+        val decoded = Json { ignoreUnknownKeys = true }.decodeFromString<List<ShareQueuedItem>>(json)
+        assertEquals(original, decoded)
     }
 }
