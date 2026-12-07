@@ -69,3 +69,19 @@ data class TransferProgress(
     val percent: Int
         get() = if (bytesTotal > 0L) ((bytesDone * 100L) / bytesTotal).toInt().coerceIn(0, 100) else 0
 }
+
+enum class OfferDecision {
+    PENDING,
+    ACCEPTED,
+    DECLINED,
+    CANCELLED
+}
+
+data class IncomingTransferOffer(
+    val offerId: String,
+    val senderName: String,
+    val remoteIp: String,
+    val itemCount: Int,
+    val totalBytes: Long,
+    val previewNames: List<String>
+)

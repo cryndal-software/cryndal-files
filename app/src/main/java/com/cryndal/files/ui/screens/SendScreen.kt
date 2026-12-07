@@ -15,6 +15,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.wifi.p2p.WifiP2pDevice
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -214,16 +216,16 @@ fun SendScreen(
                 }
             }
 
-            // Active Transfer Banner (shown in any mode)
-            if (st.sending || st.progress != null) {
+            // Active Transfer / Waiting for Accept Banner (shown in any mode)
+            if (st.sending || st.waitingForAccept || st.progress != null) {
                 val prog = st.progress
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(c.teal.copy(alpha = 0.12f))
-                        .border(1.dp, c.teal.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .background(c.teal.copy(alpha = 0.14f))
+                        .border(1.dp, c.teal.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -241,7 +243,7 @@ fun SendScreen(
                                     text = st.statusDetail,
                                     fontSize = 12.sp,
                                     color = c.textSecondary,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -255,8 +257,8 @@ fun SendScreen(
                             )
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
                     if (prog != null) {
-                        Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(
                             progress = { (prog.percent / 100f).coerceIn(0f, 1f) },
                             color = c.teal,
@@ -266,7 +268,42 @@ fun SendScreen(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp))
                         )
+                    } else if (st.sending) {
+                        LinearProgressIndicator(
+                            color = c.teal,
+                            trackColor = c.progressTrack,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
                     }
+                }
+            }
+
+            // Clear Transfer Error Banner
+            st.lastError?.let { err ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.red.copy(alpha = 0.12f))
+                        .border(1.dp, c.red.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = err,
+                        fontSize = 12.sp,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GhostActionButton(
+                        label = "Dismiss",
+                        color = c.red,
+                        onClick = { viewModel.clearError() }
+                    )
                 }
             }
 
@@ -294,15 +331,17 @@ fun SendScreen(
                         )
                     } else {
                         st.p2pPeers.forEach { device ->
-                            val devName = device.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+                            val svcName = st.p2pServiceNames[device.deviceAddress]?.first
+                            val hwName = device.deviceName?.trim()?.takeIf { it.isNotEmpty() }
                                 ?: device.deviceAddress ?: "Android"
+                            val displayName = svcName ?: hwName
                             val status = when (device.status) {
-                                WifiP2pDevice.CONNECTED -> "Connected • Tap to send"
-                                WifiP2pDevice.INVITED -> "Invited…"
-                                else -> "Tap to connect & send"
+                                WifiP2pDevice.CONNECTED -> "Connected ($hwName) • Tap to send"
+                                WifiP2pDevice.INVITED -> "Invited ($hwName)…"
+                                else -> if (svcName != null) "Cryndal Share ($hwName) • Tap to send" else "Tap to connect & send"
                             }
                             PeerActionRow(
-                                name = devName,
+                                name = displayName,
                                 sub = status,
                                 accent = c.teal,
                                 onClick = {
@@ -383,8 +422,8 @@ fun SendScreen(
 
                 SendViewModel.MODE_BROWSER -> {
                     val running = st.browserRunning && st.browserPort > 0
-                    val activeIp = st.selectedInterfaceIp ?: st.localInterfaces.firstOrNull()?.ip ?: "127.0.0.1"
-                    val shareUrl = if (running) "http://$activeIp:${st.browserPort}" else "Web Share OFF"
+                    val activeIp = st.selectedInterfaceIp ?: st.localInterfaces.firstOrNull()?.ip
+                    val shareUrl = if (running && activeIp != null) "http://$activeIp:${st.browserPort}" else null
 
                     Column(
                         modifier = Modifier
@@ -395,18 +434,31 @@ fun SendScreen(
                             .padding(16.dp)
                     ) {
                         Text(
-                            text = if (running) "Open this address in any PC or phone browser:" else "Start Web Share to let any browser download these files & apps.",
+                            text = when {
+                                !running -> "Start Web Share to let any browser download these files & apps."
+                                shareUrl != null -> "Open this address in any PC or phone browser:"
+                                else -> "Turn on Mobile Hotspot or connect both phones to the same Wi-Fi:"
+                            },
                             fontSize = 13.sp,
                             color = c.textSecondary
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = shareUrl,
-                            fontSize = 20.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = c.teal
-                        )
+                        if (shareUrl != null) {
+                            Text(
+                                text = shareUrl,
+                                fontSize = 20.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = c.teal
+                            )
+                        } else if (running) {
+                            Text(
+                                text = "Waiting for Wi-Fi or Hotspot IP…",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.red
+                            )
+                        }
 
                         if (st.localInterfaces.size > 1 && running) {
                             Spacer(Modifier.height(10.dp))
@@ -444,6 +496,9 @@ fun SendScreen(
 
                         Spacer(Modifier.height(12.dp))
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -453,6 +508,31 @@ fun SendScreen(
                                     color = c.teal,
                                     onClick = { viewModel.startBrowser() },
                                     modifier = Modifier.testTag("btn_start_browser")
+                                )
+                            } else if (shareUrl == null) {
+                                PillButton(
+                                    label = "Hotspot / Wi-Fi",
+                                    color = c.teal,
+                                    onClick = {
+                                        try {
+                                            ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                                        } catch (_: Exception) {
+                                            viewModel.showToast("Open Settings > Network & Internet")
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("btn_open_wifi_settings")
+                                )
+                                GhostActionButton(
+                                    label = "Refresh IP",
+                                    color = c.blue,
+                                    onClick = { viewModel.refreshBrowserInterfaces() },
+                                    modifier = Modifier.testTag("btn_refresh_browser_ip")
+                                )
+                                PillButton(
+                                    label = "Stop",
+                                    color = c.red,
+                                    onClick = { viewModel.stopBrowser() },
+                                    modifier = Modifier.testTag("btn_stop_browser")
                                 )
                             } else {
                                 PillButton(
@@ -488,7 +568,7 @@ fun SendScreen(
                             }
                         }
 
-                        if (running && st.qrBitmap != null) {
+                        if (running && shareUrl != null && st.qrBitmap != null) {
                             Spacer(Modifier.height(14.dp))
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
@@ -503,12 +583,13 @@ fun SendScreen(
                                     Image(
                                         bitmap = st.qrBitmap!!.asImageBitmap(),
                                         contentDescription = "QR code for $shareUrl",
+                                        filterQuality = FilterQuality.None,
                                         modifier = Modifier.size(210.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Scan QR to open in another phone's browser",
+                                    text = "Scan QR while both phones share the same Wi-Fi or Hotspot",
                                     fontSize = 11.sp,
                                     color = c.textSecondary,
                                     textAlign = TextAlign.Center
@@ -559,11 +640,13 @@ fun SendScreen(
     }
 
     confirmDirectPeer?.let { peer ->
-        val name = peer.deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: peer.deviceAddress ?: "Device"
+        val name = st.p2pServiceNames[peer.deviceAddress]?.first
+            ?: peer.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: peer.deviceAddress ?: "Device"
         AlertDialog(
             onDismissRequest = { confirmDirectPeer = null },
             title = { Text("Send ${st.items.size} item(s) to $name?") },
-            text = { Text("Wi-Fi Direct will link both phones and send automatically. Keep Receive open on $name.") },
+            text = { Text("Cryndal will link via Wi-Fi Direct and send a transfer request to $name.") },
             confirmButton = {
                 TextButton(onClick = {
                     val p = peer

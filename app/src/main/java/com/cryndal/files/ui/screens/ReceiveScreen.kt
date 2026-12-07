@@ -9,6 +9,7 @@ package com.cryndal.files.ui.screens
 
 import android.app.Activity
 import android.content.Intent
+import android.media.RingtoneManager
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -31,9 +32,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +83,7 @@ fun ReceiveScreen(
     val st by viewModel.state.collectAsStateWithLifecycle()
     val c = LocalCryndalColors.current
     val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var showRenameDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(ctx) {
@@ -93,6 +103,16 @@ fun ReceiveScreen(
     LaunchedEffect(st.requestPermissionNonce) {
         if (st.requestPermissionNonce > 0) {
             permLauncher.launch(WifiDirectController.requiredPermissions())
+        }
+    }
+
+    LaunchedEffect(st.pendingOffer?.offerId) {
+        if (st.pendingOffer != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            try {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                RingtoneManager.getRingtone(ctx, uri)?.play()
+            } catch (_: Throwable) {}
         }
     }
 
@@ -150,8 +170,8 @@ fun ReceiveScreen(
                 PulseRadar(
                     color = c.teal,
                     iconRes = R.drawable.ic_download_w,
-                    size = 126.dp,
-                    iconSize = 44.dp
+                    size = 120.dp,
+                    iconSize = 42.dp
                 )
                 Text(
                     text = "THIS DEVICE",
@@ -176,7 +196,7 @@ fun ReceiveScreen(
                         textAlign = TextAlign.Center
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostActionButton(
                         label = "Rename",
@@ -189,6 +209,35 @@ fun ReceiveScreen(
                         color = c.blue,
                         onClick = { viewModel.refreshNetworkInfo() },
                         modifier = Modifier.testTag("btn_refresh_receive_ips")
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.bg)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-accept incoming files",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary
+                        )
+                        Text(
+                            text = if (st.autoAccept) "Files save immediately without prompt" else "Show Accept popup before receiving",
+                            fontSize = 11.sp,
+                            color = c.textSecondary
+                        )
+                    }
+                    Switch(
+                        checked = st.autoAccept,
+                        onCheckedChange = { viewModel.setAutoAccept(it) },
+                        modifier = Modifier.testTag("switch_auto_accept")
                     )
                 }
             }
@@ -329,6 +378,73 @@ fun ReceiveScreen(
                 }
             }
         }
+    }
+
+    st.pendingOffer?.let { offer ->
+        AlertDialog(
+            onDismissRequest = { /* Keep prompt visible until Accept or Decline */ },
+            title = {
+                Text(
+                    text = "${offer.senderName} wants to send ${offer.itemCount} item(s)",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (offer.totalBytes > 0L) {
+                        Text(
+                            text = "Total size: ${FileUtils.formatSize(offer.totalBytes)} • ${offer.remoteIp}",
+                            fontSize = 12.sp,
+                            color = c.textSecondary
+                        )
+                    }
+                    if (offer.previewNames.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.bg)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            offer.previewNames.forEach { fileName ->
+                                Text(
+                                    text = "• $fileName",
+                                    fontSize = 12.sp,
+                                    color = c.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (offer.itemCount > offer.previewNames.size) {
+                                Text(
+                                    text = "+${offer.itemCount - offer.previewNames.size} more…",
+                                    fontSize = 11.sp,
+                                    color = c.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.acceptPendingOffer() },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.teal, contentColor = Color.White),
+                    modifier = Modifier.testTag("btn_accept_offer")
+                ) {
+                    Text("Accept", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.declinePendingOffer() },
+                    modifier = Modifier.testTag("btn_decline_offer")
+                ) {
+                    Text("Decline", color = c.red, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
     }
 
     if (showRenameDialog) {

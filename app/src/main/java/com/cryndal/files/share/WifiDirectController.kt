@@ -14,22 +14,27 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.NetworkInfo
+import android.net.wifi.WpsInfo
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
 /**
- * Clean Wi-Fi Direct (P2P) session controller.
- * Clears stale P2P groups before forming/joining so cached sessions never hang.
+ * Clean Wi-Fi Direct (P2P) session controller with Wi-Fi Direct DNS-SD service naming
+ * (so Cryndal shows the peer's chosen Cryndal Share name instead of only hardware model name)
+ * and reliable PBC / stale-group handling.
  */
 class WifiDirectController(private val context: Context) {
 
     interface Listener {
         fun onPeersChanged(peers: List<WifiP2pDevice>)
+        fun onCryndalServiceResolved(deviceAddress: String, cryndalName: String, port: Int) {}
         fun onGroupConnected(groupOwnerIp: String?, isGroupOwner: Boolean)
         fun onStatusChanged(text: String)
     }
@@ -39,6 +44,9 @@ class WifiDirectController(private val context: Context) {
     private var channel: WifiP2pManager.Channel? = null
     private var receiver: BroadcastReceiver? = null
     private var registered = false
+
+    private var localService: WifiP2pDnsSdServiceInfo? = null
+    private var serviceRequest: WifiP2pDnsSdServiceRequest? = null
 
     @Volatile
     var connectedReported = false
@@ -64,6 +72,9 @@ class WifiDirectController(private val context: Context) {
     }
 
     companion object {
+        private const val P2P_SERVICE_INSTANCE = "CryndalShare"
+        private const val P2P_SERVICE_TYPE = "_cryndal._tcp"
+
         fun requiredPermissions(): Array<String> {
             return if (Build.VERSION.SDK_INT >= 33) {
                 arrayOf("android.permission.NEARBY_WIFI_DEVICES")
@@ -132,18 +143,19 @@ class WifiDirectController(private val context: Context) {
                 }
                 if (p2pInfo?.groupFormed == false || netInfo?.isConnected == false) {
                     connectedReported = false
+                    lastOwnerIp = null
                 }
                 if (p2pInfo?.groupFormed == true && (p2pInfo.groupOwnerAddress?.hostAddress != null || p2pInfo.isGroupOwner)) {
-                    reportConnected(p2pInfo.groupOwnerAddress?.hostAddress, p2pInfo.isGroupOwner)
+                    reportConnected(p2pInfo.groupOwnerAddress?.hostAddress, p2pInfo.isGroupOwner, forceNotify = false)
                 } else if (netInfo == null || netInfo.isConnected) {
-                    pollConnectionInfo(0)
+                    pollConnectionInfo(0, forceNotify = false)
                 }
             }
         }
     }
 
-    private fun reportConnected(ownerIp: String?, isOwner: Boolean) {
-        if (connectedReported) return
+    private fun reportConnected(ownerIp: String?, isOwner: Boolean, forceNotify: Boolean) {
+        if (connectedReported && !forceNotify) return
         connectedReported = true
         lastOwnerIp = ownerIp
         lastIsGroupOwner = isOwner
@@ -152,7 +164,28 @@ class WifiDirectController(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun pollConnectionInfo(attempt: Int) {
+    fun queryConnectionNow(onNotConnected: (() -> Unit)? = null) {
+        val m = manager ?: return
+        val c = channel ?: return
+        try {
+            m.requestConnectionInfo(c) { info ->
+                val formed = info?.groupFormed == true
+                val owner = info?.isGroupOwner == true
+                val ip = info?.groupOwnerAddress?.hostAddress
+                if (formed && (ip != null || owner)) {
+                    reportConnected(ip, owner, forceNotify = true)
+                } else {
+                    connectedReported = false
+                    onNotConnected?.invoke()
+                }
+            }
+        } catch (_: Throwable) {
+            onNotConnected?.invoke()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun pollConnectionInfo(attempt: Int, forceNotify: Boolean) {
         val m = manager ?: return
         val c = channel ?: return
         m.requestConnectionInfo(c) { info ->
@@ -160,45 +193,85 @@ class WifiDirectController(private val context: Context) {
             val owner = info?.isGroupOwner == true
             val ip = info?.groupOwnerAddress?.hostAddress
             if (formed && (ip != null || owner)) {
-                reportConnected(ip, owner)
+                reportConnected(ip, owner, forceNotify = forceNotify)
                 return@requestConnectionInfo
             }
             if (attempt < 16 && !connectedReported) {
-                handler.postDelayed({ pollConnectionInfo(attempt + 1) }, 600)
+                handler.postDelayed({ pollConnectionInfo(attempt + 1, forceNotify) }, 550)
             }
         }
     }
 
     /**
-     * Clears any stale group first, then starts a fresh receiver group so peers can join cleanly.
+     * Registers Cryndal's Wi-Fi Direct DNS-SD TXT service so peers see the exact Cryndal name.
      */
     @SuppressLint("MissingPermission")
-    fun startReceiverGroup() {
+    fun registerReceiverService(deviceName: String, transferPort: Int) {
+        if (!isSupported()) return
+        val m = manager ?: return
+        val c = channel ?: return
+        val clean = ShareNetwork.cleanName(deviceName)
+        val port = if (transferPort > 0) transferPort else ShareNetwork.TRANSFER_PORT
+        val info = WifiP2pDnsSdServiceInfo.newInstance(
+            P2P_SERVICE_INSTANCE,
+            P2P_SERVICE_TYPE,
+            mapOf("name" to clean, "port" to port.toString(), "v" to "2")
+        )
+        val prev = localService
+        localService = info
+        fun addNow() {
+            try {
+                m.addLocalService(c, info, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {}
+                    override fun onFailure(reason: Int) {}
+                })
+            } catch (_: Throwable) {}
+        }
+        if (prev != null) {
+            try {
+                m.removeLocalService(c, prev, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() { addNow() }
+                    override fun onFailure(reason: Int) { addNow() }
+                })
+            } catch (_: Throwable) {
+                addNow()
+            }
+        } else {
+            addNow()
+        }
+    }
+
+    /**
+     * Clears any stale group first, publishes DNS-SD name service, and starts a fresh receiver group.
+     */
+    @SuppressLint("MissingPermission")
+    fun startReceiverGroup(deviceName: String = "Android", transferPort: Int = ShareNetwork.TRANSFER_PORT) {
         if (!isSupported()) {
             listener?.onStatusChanged("Wi-Fi Direct not supported on this device")
             return
         }
         startListening()
+        registerReceiverService(deviceName, transferPort)
         val m = manager ?: return
         val c = channel ?: return
         m.requestGroupInfo(c) { existing ->
             if (existing != null) {
                 m.removeGroup(c, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() {
-                        handler.postDelayed({ createFreshGroup() }, 350)
+                        handler.postDelayed({ createFreshGroup(retry = 0) }, 500)
                     }
                     override fun onFailure(reason: Int) {
-                        handler.postDelayed({ createFreshGroup() }, 200)
+                        handler.postDelayed({ createFreshGroup(retry = 0) }, 350)
                     }
                 })
             } else {
-                createFreshGroup()
+                createFreshGroup(retry = 0)
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun createFreshGroup() {
+    private fun createFreshGroup(retry: Int) {
         val m = manager ?: return
         val c = channel ?: return
         try {
@@ -208,6 +281,10 @@ class WifiDirectController(private val context: Context) {
                 }
 
                 override fun onFailure(reason: Int) {
+                    if (reason == WifiP2pManager.BUSY && retry < 2) {
+                        handler.postDelayed({ createFreshGroup(retry + 1) }, 900)
+                        return
+                    }
                     val msg = when (reason) {
                         WifiP2pManager.BUSY -> "Wi-Fi Direct busy — toggle Wi-Fi if peer can't join"
                         else -> "Wi-Fi Direct ready (fallback Same Wi-Fi available)"
@@ -228,10 +305,42 @@ class WifiDirectController(private val context: Context) {
         }
         startListening()
         listener?.onStatusChanged("Scanning nearby devices…")
+        val m = manager ?: return
+        val c = channel ?: return
+
         try {
-            manager?.discoverPeers(channel, object : WifiP2pManager.ActionListener {
+            m.setDnsSdResponseListeners(
+                c,
+                { _, _, _ -> },
+                { _, txtMap, srcDevice ->
+                    val addr = srcDevice?.deviceAddress ?: return@setDnsSdResponseListeners
+                    val cname = txtMap["name"]?.let { ShareNetwork.cleanName(it) } ?: return@setDnsSdResponseListeners
+                    val cport = txtMap["port"]?.toIntOrNull() ?: ShareNetwork.TRANSFER_PORT
+                    listener?.onCryndalServiceResolved(addr, cname, cport)
+                }
+            )
+            serviceRequest?.let { oldReq ->
+                try { m.removeServiceRequest(c, oldReq, null) } catch (_: Throwable) {}
+            }
+            val req = WifiP2pDnsSdServiceRequest.newInstance(P2P_SERVICE_TYPE)
+            serviceRequest = req
+            m.addServiceRequest(c, req, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    manager?.requestPeers(channel) { list ->
+                    try {
+                        m.discoverServices(c, object : WifiP2pManager.ActionListener {
+                            override fun onSuccess() {}
+                            override fun onFailure(reason: Int) {}
+                        })
+                    } catch (_: Throwable) {}
+                }
+                override fun onFailure(reason: Int) {}
+            })
+        } catch (_: Throwable) {}
+
+        try {
+            m.discoverPeers(c, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    m.requestPeers(c) { list ->
                         val items = list?.deviceList?.toList() ?: emptyList()
                         if (items.isNotEmpty()) listener?.onPeersChanged(items)
                     }
@@ -256,12 +365,13 @@ class WifiDirectController(private val context: Context) {
         if (!isSupported()) return
         val m = manager ?: return
         val c = channel ?: return
-        connectedReported = false
-        lastOwnerIp = null
 
         fun doConnect() {
+            connectedReported = false
+            lastOwnerIp = null
             val config = WifiP2pConfig().apply {
                 deviceAddress = device.deviceAddress
+                wps.setup = WpsInfo.PBC
                 groupOwnerIntent = 0 // Prefer receiver to stay Group Owner (192.168.49.1)
             }
             try {
@@ -279,14 +389,33 @@ class WifiDirectController(private val context: Context) {
             }
             pollCount = 0
             handler.removeCallbacks(watchRunnable)
-            handler.postDelayed(watchRunnable, 700)
+            handler.postDelayed(watchRunnable, 600)
         }
 
-        // If device is stuck in an old stale group with a DIFFERENT peer, clear first.
+        // First check if a P2P group is ALREADY formed with this target device!
         m.requestGroupInfo(c) { grp ->
-            if (grp != null && grp.isGroupOwner && grp.clientList.none { it.deviceAddress == device.deviceAddress }) {
+            val alreadyInGroup = grp != null && (
+                grp.owner?.deviceAddress == device.deviceAddress ||
+                    grp.clientList.any { it.deviceAddress == device.deviceAddress }
+                )
+            if (alreadyInGroup || device.status == WifiP2pDevice.CONNECTED) {
+                queryConnectionNow(onNotConnected = {
+                    m.removeGroup(c, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() { handler.postDelayed({ doConnect() }, 450) }
+                        override fun onFailure(reason: Int) { doConnect() }
+                    })
+                })
+                return@requestGroupInfo
+            }
+
+            if (grp != null) {
                 m.removeGroup(c, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() { handler.postDelayed({ doConnect() }, 350) }
+                    override fun onSuccess() { handler.postDelayed({ doConnect() }, 450) }
+                    override fun onFailure(reason: Int) { doConnect() }
+                })
+            } else if (device.status == WifiP2pDevice.INVITED) {
+                m.cancelConnect(c, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() { handler.postDelayed({ doConnect() }, 300) }
                     override fun onFailure(reason: Int) { doConnect() }
                 })
             } else {
@@ -299,21 +428,32 @@ class WifiDirectController(private val context: Context) {
         override fun run() {
             pollCount++
             if (connectedReported || pollCount > 24) return
-            pollConnectionInfo(0)
+            pollConnectionInfo(0, forceNotify = false)
             handler.postDelayed(this, 750)
         }
     }
 
     fun removeGroup() {
         if (!isSupported()) return
+        connectedReported = false
+        lastOwnerIp = null
         try {
             manager?.cancelConnect(channel, null)
             manager?.removeGroup(channel, null)
         } catch (_: Throwable) {}
     }
 
+    @SuppressLint("MissingPermission")
     fun stop() {
         handler.removeCallbacksAndMessages(null)
+        localService?.let { ls ->
+            try { manager?.removeLocalService(channel, ls, null) } catch (_: Throwable) {}
+            localService = null
+        }
+        serviceRequest?.let { req ->
+            try { manager?.removeServiceRequest(channel, req, null) } catch (_: Throwable) {}
+            serviceRequest = null
+        }
         if (registered && receiver != null) {
             try { context.unregisterReceiver(receiver) } catch (_: Throwable) {}
             registered = false

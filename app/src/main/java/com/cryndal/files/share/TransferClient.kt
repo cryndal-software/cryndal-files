@@ -10,8 +10,12 @@ package com.cryndal.files.share
 import android.content.Context
 import com.cryndal.files.data.ArchiveHelper
 import com.cryndal.files.data.PrivilegedFs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -19,6 +23,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -30,15 +35,13 @@ data class PreparedPayload(
 
 data class SendBatchResult(
     val succeeded: Int,
-    val failed: List<String>
+    val failed: List<String>,
+    val declined: Boolean = false,
+    val timedOutWaitingAccept: Boolean = false
 )
 
 object TransferClient {
 
-    /**
-     * Converts any ShareQueuedItem (normal file, folder, installed APK / split APKs,
-     * root/Android-data file, or external shared file) into a readable File ready to stream.
-     */
     fun preparePayload(context: Context, item: ShareQueuedItem): PreparedPayload {
         val shareTmpDir = File(context.cacheDir, "share_payloads").apply { mkdirs() }
         return when (item.kind) {
@@ -97,10 +100,108 @@ object TransferClient {
         zos.closeEntry()
     }
 
+    private enum class OfferWaitOutcome {
+        ACCEPTED,
+        DECLINED,
+        CANCELLED,
+        TIMED_OUT
+    }
+
+    private suspend fun sendOfferAndWaitForAccept(
+        context: Context,
+        peer: SharePeer,
+        senderName: String,
+        items: List<ShareQueuedItem>,
+        offerId: String,
+        onWaitingForAccept: () -> Unit
+    ): OfferWaitOutcome {
+        val totalBytes = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val preview = items.take(5).joinToString("\n") { it.displayName }
+        val senderB64 = ShareNetwork.encodeNameB64(senderName)
+        val previewB64 = ShareNetwork.encodeNameB64(preview)
+
+        val initialReply = ShareNetwork.openSmartSocket(context, peer.ip, peer.port, 4500, 6000).use { sock ->
+            val out = BufferedOutputStream(sock.getOutputStream(), 4096)
+            val hdr = "POST /cryndal/offer HTTP/1.1\r\n" +
+                "Host: ${peer.ip}:${peer.port}\r\n" +
+                "Content-Length: 0\r\n" +
+                "X-Offer-Id: $offerId\r\n" +
+                "X-Sender-Name-B64: $senderB64\r\n" +
+                "X-Item-Count: ${items.size}\r\n" +
+                "X-Total-Bytes: $totalBytes\r\n" +
+                "X-Items-Preview-B64: $previewB64\r\n" +
+                "Connection: close\r\n\r\n"
+            out.write(hdr.toByteArray(Charsets.UTF_8))
+            out.flush()
+            readHttpResponse(sock.getInputStream())
+        }
+
+        if (initialReply.code != 200) {
+            throw IllegalStateException(initialReply.body.ifBlank { "Receiver error (HTTP ${initialReply.code})" })
+        }
+
+        val body = initialReply.body.trim()
+        if (body.startsWith("ACCEPTED")) return OfferWaitOutcome.ACCEPTED
+        if (body.startsWith("DECLINED")) return OfferWaitOutcome.DECLINED
+
+        onWaitingForAccept()
+        val deadline = System.currentTimeMillis() + 90_000L
+        var consecutiveErrors = 0
+
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                currentCoroutineContext().ensureActive()
+                delay(550)
+                currentCoroutineContext().ensureActive()
+                try {
+                    val statusResp = ShareNetwork.openSmartSocket(context, peer.ip, peer.port, 2500, 3500).use { sock ->
+                        val out = sock.getOutputStream()
+                        out.write(
+                            "GET /cryndal/offer/status?id=$offerId HTTP/1.1\r\nHost: ${peer.ip}:${peer.port}\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                        out.flush()
+                        readHttpResponse(sock.getInputStream())
+                    }
+                    consecutiveErrors = 0
+                    val s = statusResp.body.trim()
+                    when {
+                        s.startsWith("ACCEPTED") -> return OfferWaitOutcome.ACCEPTED
+                        s.startsWith("DECLINED") -> return OfferWaitOutcome.DECLINED
+                        s.startsWith("CANCELLED") -> return OfferWaitOutcome.CANCELLED
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    consecutiveErrors++
+                    if (consecutiveErrors >= 8) throw e
+                }
+            }
+            return OfferWaitOutcome.TIMED_OUT
+        } catch (ce: CancellationException) {
+            withContext(NonCancellable) {
+                try {
+                    ShareNetwork.openSmartSocket(context, peer.ip, peer.port, 1200, 1200).use { sock ->
+                        val out = sock.getOutputStream()
+                        out.write(
+                            "POST /cryndal/offer/cancel?id=$offerId HTTP/1.1\r\nHost: ${peer.ip}:${peer.port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                        out.flush()
+                    }
+                } catch (_: Throwable) {}
+            }
+            throw ce
+        }
+    }
+
     suspend fun sendAll(
         context: Context,
         peer: SharePeer,
         items: List<ShareQueuedItem>,
+        senderName: String = ShareNetwork.deviceName(context),
+        requireAcceptHandshake: Boolean = true,
+        onWaitingForAccept: () -> Unit = {},
         onItemPreparing: (index: Int, total: Int, item: ShareQueuedItem) -> Unit,
         onProgress: (TransferProgress) -> Unit
     ): SendBatchResult {
@@ -109,6 +210,22 @@ object TransferClient {
         val failed = ArrayList<String>()
 
         try {
+            val offerId = UUID.randomUUID().toString()
+            if (requireAcceptHandshake) {
+                try {
+                    when (sendOfferAndWaitForAccept(context, peer, senderName, items, offerId, onWaitingForAccept)) {
+                        OfferWaitOutcome.ACCEPTED -> {}
+                        OfferWaitOutcome.DECLINED -> return SendBatchResult(0, emptyList(), declined = true)
+                        OfferWaitOutcome.CANCELLED -> return SendBatchResult(0, listOf("Transfer cancelled on receiver"))
+                        OfferWaitOutcome.TIMED_OUT -> return SendBatchResult(0, emptyList(), timedOutWaitingAccept = true)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return SendBatchResult(0, listOf("Could not reach ${peer.name} (${e.message ?: "connection failed"})"))
+                }
+            }
+
             val totalCount = items.size
             for ((idx, item) in items.withIndex()) {
                 currentCoroutineContext().ensureActive()
@@ -121,6 +238,7 @@ object TransferClient {
                     uploadSingleFile(
                         context = context,
                         peer = peer,
+                        offerId = offerId,
                         file = payload.file,
                         sendName = payload.sendName,
                         displayName = item.displayName,
@@ -129,7 +247,7 @@ object TransferClient {
                         onProgress = onProgress
                     )
                     succeeded++
-                } catch (e: kotlinx.coroutines.CancellationException) {
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     failed.add("${item.displayName} (${e.message ?: "error"})")
@@ -148,6 +266,7 @@ object TransferClient {
     private suspend fun uploadSingleFile(
         context: Context,
         peer: SharePeer,
+        offerId: String,
         file: File,
         sendName: String,
         displayName: String,
@@ -170,6 +289,7 @@ object TransferClient {
                 "Host: ${peer.ip}:${peer.port}\r\n" +
                 "Content-Type: application/octet-stream\r\n" +
                 "Content-Length: $len\r\n" +
+                "X-Offer-Id: $offerId\r\n" +
                 "X-File-Name-B64: $b64Name\r\n" +
                 "X-Item-Index: $itemIndex\r\n" +
                 "X-Item-Total: $itemTotal\r\n" +

@@ -16,6 +16,8 @@ import android.os.Build
 import android.os.PowerManager
 import android.util.Base64
 import kotlinx.coroutines.delay
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -99,28 +101,69 @@ object ShareNetwork {
 
     private fun isIgnoredInterface(ifName: String): Boolean {
         val n = ifName.lowercase(Locale.US)
-        return n.startsWith("ccmni") || n.startsWith("rmnet") || n.startsWith("radio") ||
+        return n.startsWith("ccmni") || n.startsWith("rmnet") || n.startsWith("r_rmnet") ||
+            n.startsWith("seth") || n.startsWith("epdg") || n.startsWith("ipsec") ||
+            n.startsWith("xfrm") || n.startsWith("vti") || n.startsWith("radio") ||
             n.startsWith("pdp") || n.startsWith("vsnet") || n.startsWith("ppp") ||
             n.startsWith("tun") || n.startsWith("tap") || n.startsWith("clat") ||
             n.startsWith("dummy") || n.startsWith("v4-") || n.startsWith("sit") ||
-            n.startsWith("ip6") || n.startsWith("lo")
+            n.startsWith("ip6") || n == "lo" || n.startsWith("lo:") ||
+            n.startsWith("bt-pan") || n.startsWith("arcbr") || n.startsWith("docker") ||
+            n.startsWith("virbr") || n.startsWith("ifb") || n.startsWith("ims")
     }
 
-    private fun classifyInterface(ifName: String, ip: String): Pair<String, Int>? {
+    @Suppress("DEPRECATION")
+    private fun wifiStaEndpoints(context: Context?): Pair<Set<String>, Set<String>> {
+        if (context == null) return emptySet<String>() to emptySet()
+        val ips = HashSet<String>()
+        val ifNames = HashSet<String>()
+        try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return ips to ifNames
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                lp.interfaceName?.let { ifNames.add(it.lowercase(Locale.US)) }
+                for (la in lp.linkAddresses) {
+                    val addr = la.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        addr.hostAddress?.let { if (isLanIpv4(it)) ips.add(it) }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return ips to ifNames
+    }
+
+    private fun classifyInterface(
+        ifName: String,
+        ip: String,
+        wifiStaIps: Set<String>,
+        wifiStaIfNames: Set<String>
+    ): Pair<String, Int>? {
         val n = ifName.lowercase(Locale.US)
+        val isSta = ip in wifiStaIps || n in wifiStaIfNames
         return when {
-            n.startsWith("p2p") || ip.startsWith("192.168.49.") -> "Wi-Fi Direct" to 3
+            n.startsWith("p2p") || ip.startsWith("192.168.49.") -> "Wi-Fi Direct" to 9
             n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") ||
-                n.startsWith("wifi_ap") || n.startsWith("wlan1") || n.startsWith("bridge") ||
-                ip.startsWith("192.168.43.") -> "Hotspot" to 1
-            n.startsWith("wlan") || n.startsWith("wl") || n.startsWith("wifi") -> "Wi-Fi" to 2
+                n.startsWith("wifi_ap") -> "Hotspot" to 1
+            !isSta && (n.startsWith("bridge") || n.startsWith("wlan1") || n.startsWith("wlan2")) &&
+                (ip.endsWith(".1") || ip.startsWith("192.168.43.")) -> "Hotspot" to 1
+            isSta -> {
+                val prio = if (n == "wlan0") 2 else 3
+                "Wi-Fi" to prio
+            }
+            n.startsWith("wlan") || n.startsWith("wl") || n.startsWith("wifi") -> "Wi-Fi" to 3
             n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("ncm") ||
                 n.startsWith("eth") || n.startsWith("tether") -> "USB / LAN" to 4
             else -> if (isLanIpv4(ip)) "LAN" to 5 else null
         }
     }
 
-    fun localInterfaces(): List<LocalInterfaceIp> {
+    fun localInterfaces(context: Context? = null): List<LocalInterfaceIp> {
+        val (wifiStaIps, wifiStaIfNames) = wifiStaEndpoints(context)
         val out = ArrayList<LocalInterfaceIp>()
         val seenIps = HashSet<String>()
         try {
@@ -136,7 +179,7 @@ object ShareNetwork {
                     if (addr !is Inet4Address || addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
                     val ip = addr.hostAddress ?: continue
                     if (!isLanIpv4(ip) || !seenIps.add(ip)) continue
-                    val classified = classifyInterface(ifName, ip) ?: continue
+                    val classified = classifyInterface(ifName, ip, wifiStaIps, wifiStaIfNames) ?: continue
                     out.add(
                         LocalInterfaceIp(
                             ip = ip,
@@ -152,9 +195,16 @@ object ShareNetwork {
         return out.sortedBy { it.priority }
     }
 
-    fun localIps(): List<String> = localInterfaces().map { it.ip }
+    fun nonP2pInterfaces(context: Context? = null): List<LocalInterfaceIp> {
+        return localInterfaces(context).filter { it.priority < 9 }
+    }
 
-    fun primaryIp(): String? = localInterfaces().firstOrNull()?.ip
+    fun localIps(context: Context? = null): List<String> = localInterfaces(context).map { it.ip }
+
+    fun primaryIp(context: Context? = null): String? {
+        val all = localInterfaces(context)
+        return all.firstOrNull { it.priority < 9 }?.ip ?: all.firstOrNull()?.ip
+    }
 
     fun p2pLocalIp(): String? = localInterfaces().firstOrNull {
         it.ifName.lowercase(Locale.US).startsWith("p2p") || it.ip.startsWith("192.168.49.")
@@ -165,7 +215,7 @@ object ShareNetwork {
         while (System.currentTimeMillis() < deadline) {
             val ip = p2pLocalIp()
             if (ip != null) return ip
-            delay(250)
+            delay(200)
         }
         return p2pLocalIp()
     }
@@ -228,8 +278,14 @@ object ShareNetwork {
     }
 
     /**
-     * Opens a TCP socket cleanly even when VPN, mobile data, hotspot, or Wi-Fi Direct
+     * Opens a TCP socket cleanly even when Cellular data, VPN, Hotspot, or Wi-Fi Direct
      * interfaces are active simultaneously.
+     *
+     * Key Android routing behavior:
+     * - For Wi-Fi LAN / client-side Hotspot connections, ConnectivityManager's Network.socketFactory
+     *   attaches Android's netId fwmark, preventing netd from routing packets over Mobile Data or VPN.
+     * - For Wi-Fi Direct (192.168.49.x) or Hotspot-host APs (unbound by ConnectivityManager),
+     *   binding to the exact local interface IP routes directly over p2p / ap interface.
      */
     fun openSmartSocket(
         context: Context,
@@ -247,41 +303,58 @@ object ShareNetwork {
         }
 
         val targetPrefix = subnetPrefix(host)
-        val localMatch = localInterfaces().firstOrNull { subnetPrefix(it.ip) == targetPrefix }?.ip
+        val localMatch = localInterfaces(context).firstOrNull { subnetPrefix(it.ip) == targetPrefix }?.ip
         val wifiNet = findMatchingWifiNetwork(context, targetPrefix)
+        val isP2pTarget = host.startsWith("192.168.49.")
 
         var lastError: Exception? = null
 
-        // 1) If we know the exact local interface on the same /24 subnet (essential for P2P & Hotspot),
-        //    bind the client socket directly to that local IP.
-        if (localMatch != null) {
-            try {
-                return Socket().apply {
+        fun tryNetworkSocket(net: Network, timeout: Int): Socket? {
+            return try {
+                val s = net.socketFactory.createSocket()
+                s.tcpNoDelay = true
+                s.soTimeout = readTimeoutMs
+                s.connect(InetSocketAddress(host, port), timeout)
+                s
+            } catch (e: Exception) {
+                lastError = e
+                null
+            }
+        }
+
+        fun tryBoundSocket(localIp: String, timeout: Int): Socket? {
+            return try {
+                Socket().apply {
                     tcpNoDelay = true
                     soTimeout = readTimeoutMs
-                    bind(InetSocketAddress(InetAddress.getByName(localMatch), 0))
-                    connect(InetSocketAddress(host, port), connectTimeoutMs)
+                    bind(InetSocketAddress(InetAddress.getByName(localIp), 0))
+                    connect(InetSocketAddress(host, port), timeout)
                 }
             } catch (e: Exception) {
                 lastError = e
+                null
             }
         }
 
-        // 2) For standard Wi-Fi LAN, try ConnectivityManager's TRANSPORT_WIFI Network socketFactory
-        //    to bypass cellular/VPN routing hijacks.
-        if (wifiNet != null) {
-            try {
-                val s = wifiNet.socketFactory.createSocket()
-                s.tcpNoDelay = true
-                s.soTimeout = readTimeoutMs
-                s.connect(InetSocketAddress(host, port), connectTimeoutMs)
-                return s
-            } catch (e: Exception) {
-                lastError = e
+        val quickTimeout = connectTimeoutMs.coerceAtMost(2800)
+
+        if (isP2pTarget) {
+            if (localMatch != null) {
+                tryBoundSocket(localMatch, quickTimeout)?.let { return it }
+            }
+            if (wifiNet != null) {
+                tryNetworkSocket(wifiNet, quickTimeout)?.let { return it }
+            }
+        } else {
+            if (wifiNet != null) {
+                tryNetworkSocket(wifiNet, quickTimeout)?.let { return it }
+            }
+            if (localMatch != null) {
+                tryBoundSocket(localMatch, quickTimeout)?.let { return it }
             }
         }
 
-        // 3) Fallback unbound socket
+        // Fallback unbound socket
         try {
             return Socket().apply {
                 tcpNoDelay = true
@@ -296,13 +369,17 @@ object ShareNetwork {
     @Suppress("DEPRECATION")
     private fun findMatchingWifiNetwork(context: Context, targetPrefix: String?): Network? {
         return try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return null
             var anyWifi: Network? = null
             for (net in cm.allNetworks) {
                 val caps = cm.getNetworkCapabilities(net) ?: continue
-                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
-                if (anyWifi == null) anyWifi = net
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                ) continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && anyWifi == null) {
+                    anyWifi = net
+                }
                 if (targetPrefix != null) {
                     val lp = cm.getLinkProperties(net)
                     val matches = lp?.linkAddresses?.any { la ->
@@ -326,7 +403,7 @@ object ShareNetwork {
         context: Context,
         ip: String,
         port: Int,
-        timeoutMs: Int = 900,
+        timeoutMs: Int = 1100,
         source: PeerSource = PeerSource.SUBNET
     ): SharePeer? {
         return try {
@@ -334,9 +411,8 @@ object ShareNetwork {
                 val out = sock.getOutputStream()
                 out.write("GET /cryndal/info HTTP/1.1\r\nHost: $ip:$port\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
                 out.flush()
-                val raw = sock.getInputStream().bufferedReader(Charsets.UTF_8).readText()
-                val body = raw.substringAfter("\r\n\r\n", "")
-                val line = body.lineSequence().firstOrNull()?.trim().orEmpty()
+                val raw = readHttpBody(BufferedInputStream(sock.getInputStream(), 4096)) ?: return null
+                val line = raw.lineSequence().firstOrNull()?.trim().orEmpty()
                 if (line.startsWith("CRYNDAL2|")) {
                     val parts = line.split("|", limit = 3)
                     val name = cleanName(parts.getOrNull(1))
@@ -355,6 +431,41 @@ object ShareNetwork {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun readHttpBody(input: BufferedInputStream): String? {
+        fun readLine(): String? {
+            val bo = ByteArrayOutputStream()
+            while (true) {
+                val c = input.read()
+                if (c == -1) return if (bo.size() == 0) null else bo.toString("UTF-8")
+                if (c == '\n'.code) break
+                if (c != '\r'.code) bo.write(c)
+                if (bo.size() > 4096) break
+            }
+            return bo.toString("UTF-8")
+        }
+
+        val status = readLine() ?: return null
+        if (!status.contains("200")) return null
+        var contentLength = -1
+        while (true) {
+            val line = readLine() ?: break
+            if (line.isEmpty()) break
+            if (line.lowercase(Locale.US).startsWith("content-length:")) {
+                contentLength = line.substring(15).trim().toIntOrNull() ?: -1
+            }
+        }
+        val bo = ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        var left = if (contentLength >= 0) contentLength else 2048
+        while (left > 0) {
+            val n = input.read(buf, 0, minOf(buf.size, left))
+            if (n <= 0) break
+            bo.write(buf, 0, n)
+            left -= n
+        }
+        return bo.toString("UTF-8")
     }
 
     @Suppress("DEPRECATION")

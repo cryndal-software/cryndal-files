@@ -12,6 +12,7 @@ import android.net.wifi.p2p.WifiP2pDevice
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.share.IncomingTransferOffer
 import com.cryndal.files.share.LocalInterfaceIp
 import com.cryndal.files.share.PeerDiscovery
 import com.cryndal.files.share.ReceivedShareFile
@@ -33,6 +34,8 @@ data class ReceiveUiState(
     val statusText: String = "",
     val localInterfaces: List<LocalInterfaceIp> = emptyList(),
     val noNetwork: Boolean = false,
+    val autoAccept: Boolean = false,
+    val pendingOffer: IncomingTransferOffer? = null,
     val progress: TransferProgress? = null,
     val progressLabel: String = "",
     val receivedFiles: List<ReceivedShareFile> = emptyList(),
@@ -50,7 +53,7 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
     private val _state = MutableStateFlow(
         ReceiveUiState(
             deviceName = ShareNetwork.deviceName(ctx),
-            localInterfaces = ShareNetwork.localInterfaces()
+            localInterfaces = ShareNetwork.localInterfaces(ctx)
         )
     )
     val state: StateFlow<ReceiveUiState> = _state.asStateFlow()
@@ -70,13 +73,12 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
                     }
                     _state.update { it.copy(statusText = roleMsg, wifiDirectStatus = "Wi-Fi Direct connected") }
 
-                    // If Receive happened to join as Client, announce our exact IP & port to Group Owner (Sender)
                     if (!isGroupOwner && !groupOwnerIp.isNullOrBlank()) {
                         val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
                         val name = _state.value.deviceName
-                        repeat(3) {
+                        repeat(10) {
                             PeerDiscovery.announceP2pReceiver(ctx, groupOwnerIp, name, port, p2pIp)
-                            delay(900)
+                            delay(850)
                         }
                     }
                 }
@@ -90,6 +92,18 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
         server.listener = object : TransferServer.Listener {
             override fun onStatus(message: String) {
                 _state.update { it.copy(statusText = message) }
+            }
+
+            override fun onIncomingOffer(offer: IncomingTransferOffer) {
+                _state.update { it.copy(pendingOffer = offer) }
+            }
+
+            override fun onOfferCancelled(offerId: String) {
+                _state.update { st ->
+                    if (st.pendingOffer?.offerId == offerId) {
+                        st.copy(pendingOffer = null, toastMessage = "Sender cancelled the transfer")
+                    } else st
+                }
             }
 
             override fun onProgress(progress: TransferProgress) {
@@ -145,11 +159,29 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        direct.startReceiverGroup()
+        val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
+        direct.startReceiverGroup(_state.value.deviceName, port)
+    }
+
+    fun acceptPendingOffer() {
+        val offer = _state.value.pendingOffer ?: return
+        server.acceptOffer(offer.offerId)
+        _state.update { it.copy(pendingOffer = null, statusText = "Receiving from ${offer.senderName}…") }
+    }
+
+    fun declinePendingOffer() {
+        val offer = _state.value.pendingOffer ?: return
+        server.declineOffer(offer.offerId)
+        _state.update { it.copy(pendingOffer = null, statusText = "Declined transfer from ${offer.senderName}") }
+    }
+
+    fun setAutoAccept(enabled: Boolean) {
+        server.autoAccept = enabled
+        _state.update { it.copy(autoAccept = enabled) }
     }
 
     fun refreshNetworkInfo() {
-        val ifaces = ShareNetwork.localInterfaces()
+        val ifaces = ShareNetwork.localInterfaces(ctx)
         _state.update {
             it.copy(
                 localInterfaces = ifaces,
@@ -169,6 +201,8 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
         _state.update { it.copy(deviceName = clean) }
         server.stop()
         startServer()
+        val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
+        direct.registerReceiverService(clean, port)
     }
 
     fun clearToast() {

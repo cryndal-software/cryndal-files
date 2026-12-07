@@ -29,11 +29,15 @@ import com.cryndal.files.share.WifiDirectController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -42,10 +46,13 @@ data class SendUiState(
     val mode: Int = SendViewModel.MODE_DIRECT,
     val items: List<ShareQueuedItem> = emptyList(),
     val p2pPeers: List<WifiP2pDevice> = emptyList(),
+    val p2pServiceNames: Map<String, Pair<String, Int>> = emptyMap(),
     val lanPeers: List<SharePeer> = emptyList(),
     val readyDirectPeer: SharePeer? = null,
     val scanning: Boolean = false,
     val sending: Boolean = false,
+    val waitingForAccept: Boolean = false,
+    val lastError: String? = null,
     val stateTitle: String = "",
     val statusDetail: String = "",
     val progress: TransferProgress? = null,
@@ -75,11 +82,12 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
     private var activeTransferJob: Job? = null
     private var lanScanJob: Job? = null
     private var directConnectJob: Job? = null
+    private var browserWatchJob: Job? = null
 
     private val _state = MutableStateFlow(
         SendUiState(
-            localInterfaces = ShareNetwork.localInterfaces(),
-            selectedInterfaceIp = ShareNetwork.primaryIp()
+            localInterfaces = ShareNetwork.localInterfaces(ctx),
+            selectedInterfaceIp = ShareNetwork.primaryIp(ctx)
         )
     )
     val state: StateFlow<SendUiState> = _state.asStateFlow()
@@ -98,6 +106,14 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                         scanning = false,
                         stateTitle = if (filtered.isEmpty()) "No nearby Wi-Fi Direct phone found yet" else "Tap a device to send"
                     )
+                }
+            }
+
+            override fun onCryndalServiceResolved(deviceAddress: String, cryndalName: String, port: Int) {
+                _state.update { st ->
+                    val nextMap = st.p2pServiceNames.toMutableMap()
+                    nextMap[deviceAddress] = cryndalName to port
+                    st.copy(p2pServiceNames = nextMap)
                 }
             }
 
@@ -163,6 +179,10 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(toastMessage = msg) }
     }
 
+    fun clearError() {
+        _state.update { it.copy(lastError = null) }
+    }
+
     fun setMode(newMode: Int) {
         val prev = _state.value.mode
         if (newMode == prev && (newMode != MODE_BROWSER || webServer?.isRunning() == true)) {
@@ -177,16 +197,19 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         cancelOngoingTasks(stopGroup = prev == MODE_DIRECT && newMode != MODE_DIRECT)
         if (newMode != MODE_BROWSER) stopBrowserInternal()
 
-        val ifaces = ShareNetwork.localInterfaces()
+        val ifaces = ShareNetwork.localInterfaces(ctx)
+        val nonP2p = ifaces.filter { it.priority < 9 }
         _state.update {
             it.copy(
                 mode = newMode,
                 scanning = false,
+                waitingForAccept = false,
+                lastError = null,
                 stateTitle = "",
                 statusDetail = "",
                 progress = null,
-                localInterfaces = ifaces,
-                selectedInterfaceIp = ifaces.firstOrNull()?.ip
+                localInterfaces = if (newMode == MODE_BROWSER) nonP2p else ifaces,
+                selectedInterfaceIp = nonP2p.firstOrNull()?.ip ?: ifaces.firstOrNull()?.ip
             )
         }
         when (newMode) {
@@ -200,6 +223,7 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         directConnectJob?.cancel()
         lanScanJob?.cancel()
         activeTransferJob?.cancel()
+        browserWatchJob?.cancel()
         direct.stop()
         if (stopGroup) direct.removeGroup()
         try { reverseListener?.close() } catch (_: Throwable) {}
@@ -233,6 +257,7 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 scanning = true,
+                lastError = null,
                 stateTitle = "Searching for nearby devices…",
                 statusDetail = "Open Cryndal Files → Receive on the other phone."
             )
@@ -259,7 +284,6 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Start reverse listener so if this phone becomes Group Owner, Receiver can announce its IP immediately
         if (reverseListener == null) {
             reversePeerRef.set(null)
             reverseListener = PeerDiscovery.startP2pReverseListener { peer ->
@@ -267,7 +291,10 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val name = device.deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: device.deviceAddress ?: "Device"
+        val resolvedName = _state.value.p2pServiceNames[device.deviceAddress]?.first
+            ?: device.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: device.deviceAddress ?: "Device"
+
         val ready = _state.value.readyDirectPeer
         if (ready != null && device.status == WifiP2pDevice.CONNECTED) {
             sendToPeer(ready)
@@ -276,11 +303,23 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
 
         _state.update {
             it.copy(
-                stateTitle = "Connecting to $name…",
-                statusDetail = "Accept invitation on $name if prompted."
+                lastError = null,
+                stateTitle = if (device.status == WifiP2pDevice.CONNECTED) "Connecting to $resolvedName…" else "Linking Wi-Fi Direct with $resolvedName…",
+                statusDetail = if (device.status == WifiP2pDevice.CONNECTED) {
+                    "Locating Cryndal Receiver over P2P link…"
+                } else {
+                    "Accept Wi-Fi Direct connection on $resolvedName if prompted."
+                }
             )
         }
-        direct.connectToPeer(device)
+
+        if (device.status == WifiP2pDevice.CONNECTED) {
+            direct.queryConnectionNow(onNotConnected = {
+                direct.connectToPeer(device)
+            })
+        } else {
+            direct.connectToPeer(device)
+        }
     }
 
     private fun resolveDirectAndSend(ownerIp: String?, isGroupOwner: Boolean) {
@@ -288,60 +327,81 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         directConnectJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update {
                 it.copy(
-                    stateTitle = "Wi-Fi Direct linked — waiting for IP…",
-                    statusDetail = "Waiting for P2P network interface to come ready."
+                    lastError = null,
+                    stateTitle = "Wi-Fi Direct linked — locating receiver…",
+                    statusDetail = "Waiting for P2P network address."
                 )
             }
 
-            // CRITICAL FIX: Wait for Android DHCP to assign 192.168.49.x on p2p interface BEFORE probing!
-            val p2pIp = ShareNetwork.waitForP2pLocalIp(timeoutMs = 10_000L)
+            val p2pIp = ShareNetwork.waitForP2pLocalIp(timeoutMs = 8_000L)
             if (p2pIp != null) {
-                delay(350) // brief settle time for routing table update
+                delay(250)
             }
+
+            val hintedPorts = LinkedHashSet<Int>().apply {
+                _state.value.p2pServiceNames.values.forEach { add(it.second) }
+                add(ShareNetwork.TRANSFER_PORT)
+                add(ShareNetwork.TRANSFER_PORT + 1)
+                add(ShareNetwork.TRANSFER_PORT + 2)
+            }.toList()
 
             var target: SharePeer? = null
 
-            // Fast Path A: If receiver is Group Owner (192.168.49.1), probe it directly with retries
+            // Path A: Receiver is Group Owner (usually 192.168.49.1) -> probe ports concurrently
             if (!isGroupOwner && !ownerIp.isNullOrBlank()) {
                 _state.update {
                     it.copy(
-                        stateTitle = "Connected to $ownerIp",
-                        statusDetail = "Handshaking with Cryndal Receiver…"
+                        stateTitle = "Linked to $ownerIp",
+                        statusDetail = "Contacting Cryndal Receiver…"
                     )
                 }
-                for (attempt in 0 until 7) {
-                    for (port in ShareNetwork.TRANSFER_PORT..(ShareNetwork.TRANSFER_PORT + 5)) {
-                        target = ShareNetwork.probeReceiver(ctx, ownerIp, port, timeoutMs = 950, source = PeerSource.WIFI_DIRECT)
-                        if (target != null) break
+                for (attempt in 0 until 6) {
+                    if (!isActive || target != null) break
+                    val candidates = coroutineScope {
+                        hintedPorts.map { port ->
+                            async(Dispatchers.IO) {
+                                ShareNetwork.probeReceiver(ctx, ownerIp, port, timeoutMs = 1100, source = PeerSource.WIFI_DIRECT)
+                            }
+                        }.awaitAll()
+                    }
+                    target = candidates.firstOrNull { it != null }
+                    if (target == null) {
+                        target = reversePeerRef.get()
                     }
                     if (target != null) break
-                    delay(650)
+                    delay(450)
                 }
             }
 
-            // Fast Path B: If Sender became Group Owner, wait for Receiver reverse-announce + check ARP
+            // Path B: Sender became Group Owner -> wait for Receiver reverse-announce & probe ARP neighbors
             if (target == null) {
-                val waitEnd = System.currentTimeMillis() + 6500L
-                while (System.currentTimeMillis() < waitEnd && target == null) {
+                _state.update { it.copy(statusDetail = "Waiting for Receiver P2P announcement…") }
+                val waitEnd = System.currentTimeMillis() + 5500L
+                while (System.currentTimeMillis() < waitEnd && target == null && isActive) {
                     target = reversePeerRef.get()
                     if (target == null) {
-                        for (arpIp in ShareNetwork.arpNeighborIps()) {
-                            if (arpIp == p2pIp) continue
-                            for (port in ShareNetwork.TRANSFER_PORT..(ShareNetwork.TRANSFER_PORT + 3)) {
-                                target = ShareNetwork.probeReceiver(ctx, arpIp, port, timeoutMs = 700, source = PeerSource.WIFI_DIRECT)
-                                if (target != null) break
+                        val arpList = ShareNetwork.arpNeighborIps().filter { it != p2pIp }
+                        if (arpList.isNotEmpty()) {
+                            val probes = coroutineScope {
+                                arpList.flatMap { arpIp ->
+                                    hintedPorts.take(2).map { port ->
+                                        async(Dispatchers.IO) {
+                                            ShareNetwork.probeReceiver(ctx, arpIp, port, timeoutMs = 900, source = PeerSource.WIFI_DIRECT)
+                                        }
+                                    }
+                                }.awaitAll()
                             }
-                            if (target != null) break
+                            target = probes.firstOrNull { it != null }
                         }
                     }
-                    if (target == null) delay(500)
+                    if (target == null) delay(450)
                 }
             }
 
-            // Fallback Path C: Full NSD + UDP + Subnet discovery
-            if (target == null) {
+            // Path C: Full NSD + UDP + P2P subnet sweep fallback
+            if (target == null && isActive) {
                 _state.update { it.copy(statusDetail = "Scanning P2P subnet for receiver…") }
-                val hits = PeerDiscovery.discoverLanPeers(ctx, durationMs = 4500L) { live ->
+                val hits = PeerDiscovery.discoverLanPeers(ctx, durationMs = 4000L, allowP2pSubnet = true) { live ->
                     if (target == null) target = live.copy(source = PeerSource.WIFI_DIRECT)
                 }
                 if (target == null) {
@@ -352,15 +412,18 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
             if (target == null) {
                 _state.update {
                     it.copy(
+                        readyDirectPeer = null,
                         stateTitle = "Receiver not answering on Wi-Fi Direct",
-                        statusDetail = "Ensure Receive screen is open on the other phone, or switch both phones to Same Wi-Fi / Browser mode."
+                        statusDetail = "Keep Receive open on the other phone, or switch both phones to Same Wi-Fi / Browser.",
+                        lastError = "Connected via Wi-Fi Direct (${p2pIp ?: "no P2P IP"}), but Cryndal Receiver port did not respond.",
+                        toastMessage = "Receiver did not respond — retry or try Same Wi-Fi"
                     )
                 }
                 return@launch
             }
 
             val resolved = target!!
-            _state.update { it.copy(readyDirectPeer = resolved) }
+            _state.update { it.copy(readyDirectPeer = resolved, lastError = null) }
             sendToPeer(resolved)
         }
     }
@@ -369,11 +432,12 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startLanScan() {
         lanScanJob?.cancel()
-        val ifaces = ShareNetwork.localInterfaces()
+        val ifaces = ShareNetwork.nonP2pInterfaces(ctx)
         _state.update {
             it.copy(
                 scanning = true,
                 lanPeers = emptyList(),
+                lastError = null,
                 localInterfaces = ifaces,
                 stateTitle = "Scanning Wi-Fi / Hotspot…",
                 statusDetail = "Looking via mDNS, UDP & local subnet."
@@ -381,7 +445,7 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         }
         lanScanJob = viewModelScope.launch {
             val collected = LinkedHashMap<String, SharePeer>()
-            val result = PeerDiscovery.discoverLanPeers(ctx, durationMs = 5500L) { live ->
+            val result = PeerDiscovery.discoverLanPeers(ctx, durationMs = 5000L, allowP2pSubnet = false) { live ->
                 collected[live.ip] = live
                 _state.update { st ->
                     if (st.mode == MODE_LAN) {
@@ -394,14 +458,15 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
             }
             _state.update { st ->
                 if (st.mode == MODE_LAN) {
+                    val peers = if (result.isNotEmpty()) result else collected.values.toList()
                     st.copy(
                         scanning = false,
-                        lanPeers = if (result.isNotEmpty()) result else collected.values.toList(),
-                        stateTitle = if (result.isEmpty() && collected.isEmpty()) "No phone found on this Wi-Fi" else "Tap a phone below to send",
-                        statusDetail = if (result.isEmpty() && collected.isEmpty()) {
-                            "Both phones must share the same Wi-Fi or hotspot. You can also enter the IP shown on the Receive screen."
+                        lanPeers = peers,
+                        stateTitle = if (peers.isEmpty()) "No phone found on this Wi-Fi" else "Tap a phone below to send",
+                        statusDetail = if (peers.isEmpty()) {
+                            "Both phones must share the same Wi-Fi or hotspot. You can also enter the IP shown on Receive."
                         } else {
-                            "Found ${maxOf(result.size, collected.size)} receiver(s)"
+                            "Found ${peers.size} receiver(s)"
                         }
                     )
                 } else {
@@ -438,19 +503,34 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     sending = true,
-                    progress = TransferProgress(queue.first().displayName, 1, queue.size, 0L, 1L, 0L),
-                    stateTitle = "Sending to ${peer.name}…",
-                    statusDetail = "Connecting to ${peer.ip}:${peer.port}"
+                    waitingForAccept = false,
+                    lastError = null,
+                    progress = null,
+                    stateTitle = "Connecting to ${peer.name}…",
+                    statusDetail = "Sending request to ${peer.ip}:${peer.port}"
                 )
             }
             try {
+                val myName = ShareNetwork.deviceName(ctx)
                 val result = TransferClient.sendAll(
                     context = ctx,
                     peer = peer,
                     items = queue,
+                    senderName = myName,
+                    requireAcceptHandshake = true,
+                    onWaitingForAccept = {
+                        _state.update {
+                            it.copy(
+                                waitingForAccept = true,
+                                stateTitle = "Waiting for ${peer.name} to accept…",
+                                statusDetail = "Tap Accept on ${peer.name} to start sending."
+                            )
+                        }
+                    },
                     onItemPreparing = { idx, total, item ->
                         _state.update {
                             it.copy(
+                                waitingForAccept = false,
                                 stateTitle = "Sending $idx / $total to ${peer.name}",
                                 statusDetail = "Preparing ${item.displayName}…"
                             )
@@ -460,6 +540,7 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                         val speed = if (prog.speedBytesPerSec > 0) "${FileUtils.formatSize(prog.speedBytesPerSec)}/s" else ""
                         _state.update {
                             it.copy(
+                                waitingForAccept = false,
                                 progress = prog,
                                 statusDetail = "${prog.currentName}  •  ${prog.percent}%  •  $speed"
                             )
@@ -467,28 +548,53 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
                 _state.update {
-                    if (result.failed.isEmpty()) {
-                        it.copy(
+                    when {
+                        result.declined -> it.copy(
                             sending = false,
+                            waitingForAccept = false,
                             progress = null,
+                            stateTitle = "${peer.name} declined",
+                            statusDetail = "The receiver declined the transfer.",
+                            lastError = "${peer.name} declined the transfer.",
+                            toastMessage = "${peer.name} declined"
+                        )
+                        result.timedOutWaitingAccept -> it.copy(
+                            sending = false,
+                            waitingForAccept = false,
+                            progress = null,
+                            stateTitle = "No response from ${peer.name}",
+                            statusDetail = "Accept was not tapped in time.",
+                            lastError = "${peer.name} did not respond to the Accept prompt.",
+                            toastMessage = "Timed out waiting for Accept"
+                        )
+                        result.failed.isEmpty() -> it.copy(
+                            sending = false,
+                            waitingForAccept = false,
+                            progress = null,
+                            lastError = null,
                             stateTitle = "Sent ${result.succeeded} item(s) to ${peer.name}",
                             statusDetail = "Saved in Download/CryndalShare on ${peer.name}.",
                             toastMessage = "Transfer complete!"
                         )
-                    } else {
-                        it.copy(
-                            sending = false,
-                            progress = null,
-                            stateTitle = "Sent ${result.succeeded}/${queue.size} items",
-                            statusDetail = "Failed: ${result.failed.joinToString(", ")}",
-                            toastMessage = "Some items failed"
-                        )
+                        else -> {
+                            val errText = result.failed.joinToString(", ")
+                            it.copy(
+                                sending = false,
+                                waitingForAccept = false,
+                                progress = null,
+                                stateTitle = "Sent ${result.succeeded}/${queue.size} items",
+                                statusDetail = errText,
+                                lastError = errText,
+                                toastMessage = "Transfer failed"
+                            )
+                        }
                     }
                 }
             } catch (_: CancellationException) {
                 _state.update {
                     it.copy(
                         sending = false,
+                        waitingForAccept = false,
                         progress = null,
                         stateTitle = "Transfer cancelled",
                         statusDetail = "Cancelled by user.",
@@ -537,10 +643,9 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val port = srv.start(ShareNetwork.BROWSER_PORT)
             webServer = srv
-            val ifaces = ShareNetwork.localInterfaces()
-            val primary = ifaces.firstOrNull()?.ip ?: "127.0.0.1"
-            val url = "http://$primary:$port"
-            val qr = QrCode.renderBitmap(url)
+            val ifaces = ShareNetwork.nonP2pInterfaces(ctx)
+            val primary = ifaces.firstOrNull()?.ip
+            val qr = primary?.let { QrCode.renderBitmap("http://$it:$port", targetSizePx = 640) }
             _state.update {
                 it.copy(
                     browserRunning = true,
@@ -548,20 +653,32 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                     localInterfaces = ifaces,
                     selectedInterfaceIp = primary,
                     qrBitmap = qr,
-                    stateTitle = "Web Share active on port $port",
-                    statusDetail = "Testing local server…"
+                    stateTitle = if (primary != null) "Web Share active on port $port" else "No Wi-Fi or Hotspot active",
+                    statusDetail = if (primary != null) {
+                        "Testing local server…"
+                    } else {
+                        "Turn on Hotspot or connect to Wi-Fi, then tap Refresh IP."
+                    }
                 )
             }
-            viewModelScope.launch(Dispatchers.IO) {
-                val ok = ShareNetwork.probeReceiver(ctx, "127.0.0.1", port, timeoutMs = 1500) != null
-                if (_state.value.mode == MODE_BROWSER) {
-                    _state.update {
-                        it.copy(
-                            statusDetail = if (ok) "Ready — open $url in any phone or PC browser." else "Server active on $url"
-                        )
+            if (primary != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val ok = ShareNetwork.probeReceiver(ctx, "127.0.0.1", port, timeoutMs = 1500) != null
+                    if (_state.value.mode == MODE_BROWSER) {
+                        _state.update { st ->
+                            val curIp = st.selectedInterfaceIp ?: primary
+                            st.copy(
+                                statusDetail = if (ok) {
+                                    "Ready — open http://$curIp:$port on any phone or PC on the same network."
+                                } else {
+                                    "Server active on http://$curIp:$port"
+                                }
+                            )
+                        }
                     }
                 }
             }
+            startBrowserInterfaceWatcher()
         } catch (e: Exception) {
             webServer = null
             _state.update {
@@ -576,6 +693,20 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun startBrowserInterfaceWatcher() {
+        browserWatchJob?.cancel()
+        browserWatchJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive && _state.value.mode == MODE_BROWSER && _state.value.browserRunning) {
+                delay(2000)
+                val ifaces = ShareNetwork.nonP2pInterfaces(ctx)
+                val currentIfaces = _state.value.localInterfaces
+                if (ifaces.map { it.ip } != currentIfaces.map { it.ip }) {
+                    refreshBrowserInterfaces()
+                }
+            }
+        }
+    }
+
     fun selectBrowserInterface(ip: String) {
         val port = _state.value.browserPort
         if (port <= 0) return
@@ -583,23 +714,29 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 selectedInterfaceIp = ip,
-                qrBitmap = QrCode.renderBitmap(url),
+                qrBitmap = QrCode.renderBitmap(url, targetSizePx = 640),
                 statusDetail = "Open $url on another phone or PC browser."
             )
         }
     }
 
     fun refreshBrowserInterfaces() {
-        val ifaces = ShareNetwork.localInterfaces()
+        val ifaces = ShareNetwork.nonP2pInterfaces(ctx)
         val selected = _state.value.selectedInterfaceIp?.takeIf { ip -> ifaces.any { it.ip == ip } }
             ?: ifaces.firstOrNull()?.ip
         val port = _state.value.browserPort
-        val qr = if (port > 0 && selected != null) QrCode.renderBitmap("http://$selected:$port") else _state.value.qrBitmap
+        val qr = if (port > 0 && selected != null) QrCode.renderBitmap("http://$selected:$port", targetSizePx = 640) else null
         _state.update {
             it.copy(
                 localInterfaces = ifaces,
                 selectedInterfaceIp = selected,
-                qrBitmap = qr
+                qrBitmap = qr,
+                stateTitle = if (selected != null) "Web Share active on port $port" else "No Wi-Fi or Hotspot active",
+                statusDetail = if (selected != null) {
+                    "Ready — open http://$selected:$port on any phone or PC on the same network."
+                } else {
+                    "Turn on Hotspot or connect to Wi-Fi, then tap Refresh IP."
+                }
             )
         }
     }
@@ -619,6 +756,8 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun stopBrowserInternal() {
+        browserWatchJob?.cancel()
+        browserWatchJob = null
         webServer?.stop()
         webServer = null
     }

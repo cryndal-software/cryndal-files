@@ -29,32 +29,65 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * High-speed receiving HTTP server supporting raw binary streaming, chunked uploads,
- * Base64 UTF-8 filenames, UDP discovery replies, and NsdManager mDNS registration.
+ * High-speed receiving HTTP server supporting:
+ * - Incoming transfer offer handshake (/cryndal/offer, /cryndal/offer/status, /cryndal/offer/cancel)
+ * - Raw binary streaming & chunked uploads (/cryndal/upload)
+ * - Base64 UTF-8 filenames
+ * - UDP discovery replies and NsdManager mDNS registration
  */
 class TransferServer(private val context: Context) {
 
     interface Listener {
         fun onStatus(message: String)
+        fun onIncomingOffer(offer: IncomingTransferOffer) {}
+        fun onOfferCancelled(offerId: String) {}
         fun onProgress(progress: TransferProgress)
         fun onFileSaved(item: ReceivedShareFile)
     }
+
+    private data class OfferRecord(
+        val offer: IncomingTransferOffer,
+        @Volatile var decision: OfferDecision,
+        @Volatile var sessionToken: String? = null,
+        val createdAtMs: Long = System.currentTimeMillis()
+    )
 
     private var serverSocket: ServerSocket? = null
     private var udpSocket: DatagramSocket? = null
     private var nsdHandle: AutoCloseable? = null
     private var locks: ShareLocks? = null
 
+    private val offers = ConcurrentHashMap<String, OfferRecord>()
+
     @Volatile
     private var running = false
     @Volatile
     var listeningPort: Int = -1
         private set
+    @Volatile
+    var autoAccept: Boolean = false
     private var deviceName: String = "Android"
 
     var listener: Listener? = null
+
+    fun acceptOffer(offerId: String) {
+        val rec = offers[offerId] ?: return
+        if (rec.decision == OfferDecision.PENDING || rec.decision == OfferDecision.ACCEPTED) {
+            if (rec.sessionToken == null) rec.sessionToken = UUID.randomUUID().toString()
+            rec.decision = OfferDecision.ACCEPTED
+            listener?.onStatus("Accepted transfer from ${rec.offer.senderName}…")
+        }
+    }
+
+    fun declineOffer(offerId: String) {
+        val rec = offers[offerId] ?: return
+        rec.decision = OfferDecision.DECLINED
+        listener?.onStatus("Declined transfer from ${rec.offer.senderName}")
+    }
 
     fun start(name: String, preferredPort: Int = ShareNetwork.TRANSFER_PORT): Int {
         stop()
@@ -138,6 +171,7 @@ class TransferServer(private val context: Context) {
     fun stop() {
         running = false
         listeningPort = -1
+        offers.clear()
         try { nsdHandle?.close() } catch (_: Throwable) {}
         nsdHandle = null
         try { serverSocket?.close() } catch (_: Throwable) {}
@@ -174,6 +208,11 @@ class TransferServer(private val context: Context) {
             var contentLength = -1L
             var chunked = false
             var encodedNameB64: String? = null
+            var senderNameB64: String? = null
+            var offerIdHeader: String? = null
+            var previewB64: String? = null
+            var itemCount = 1
+            var totalBytes = 0L
             var itemIndex = 1
             var itemTotal = 1
 
@@ -188,6 +227,11 @@ class TransferServer(private val context: Context) {
                     "content-length" -> contentLength = value.toLongOrNull() ?: -1L
                     "transfer-encoding" -> if (value.lowercase(Locale.US).contains("chunked")) chunked = true
                     "x-file-name-b64" -> encodedNameB64 = value
+                    "x-sender-name-b64" -> senderNameB64 = value
+                    "x-offer-id" -> offerIdHeader = value
+                    "x-items-preview-b64" -> previewB64 = value
+                    "x-item-count" -> itemCount = value.toIntOrNull() ?: 1
+                    "x-total-bytes" -> totalBytes = value.toLongOrNull() ?: 0L
                     "x-item-index" -> itemIndex = value.toIntOrNull() ?: 1
                     "x-item-total" -> itemTotal = value.toIntOrNull() ?: 1
                 }
@@ -201,7 +245,63 @@ class TransferServer(private val context: Context) {
                 rawPath.startsWith("/cryndal/info") -> {
                     writeResponse(sock, 200, "CRYNDAL2|$deviceName|$listeningPort")
                 }
+                method == "POST" && rawPath.startsWith("/cryndal/offer/cancel") -> {
+                    drainSmallBody(input, contentLength)
+                    val id = queryParam(rawPath, "id") ?: offerIdHeader.orEmpty()
+                    offers[id]?.let {
+                        it.decision = OfferDecision.CANCELLED
+                        listener?.onOfferCancelled(id)
+                    }
+                    writeResponse(sock, 200, "OK")
+                }
+                rawPath.startsWith("/cryndal/offer/status") -> {
+                    val id = queryParam(rawPath, "id") ?: offerIdHeader.orEmpty()
+                    val rec = offers[id]
+                    val reply = when (rec?.decision) {
+                        OfferDecision.PENDING -> "PENDING"
+                        OfferDecision.ACCEPTED -> "ACCEPTED|${rec.sessionToken.orEmpty()}"
+                        OfferDecision.DECLINED -> "DECLINED"
+                        OfferDecision.CANCELLED, null -> "CANCELLED"
+                    }
+                    writeResponse(sock, 200, reply)
+                }
+                method == "POST" && rawPath.startsWith("/cryndal/offer") -> {
+                    drainSmallBody(input, contentLength)
+                    cleanupExpiredOffers()
+                    val offerId = offerIdHeader?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                    val senderName = ShareNetwork.cleanName(senderNameB64?.let { ShareNetwork.decodeNameB64(it) })
+                    val previews = previewB64?.let { ShareNetwork.decodeNameB64(it) }
+                        ?.split("\n")
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?: emptyList()
+                    val remoteIp = sock.inetAddress?.hostAddress ?: ""
+                    val offer = IncomingTransferOffer(
+                        offerId = offerId,
+                        senderName = senderName,
+                        remoteIp = remoteIp,
+                        itemCount = itemCount.coerceAtLeast(1),
+                        totalBytes = totalBytes.coerceAtLeast(0L),
+                        previewNames = previews
+                    )
+                    if (autoAccept) {
+                        val token = UUID.randomUUID().toString()
+                        offers[offerId] = OfferRecord(offer, OfferDecision.ACCEPTED, token)
+                        listener?.onStatus("Auto-accepted $itemCount item(s) from $senderName")
+                        writeResponse(sock, 200, "ACCEPTED|$token")
+                    } else {
+                        offers[offerId] = OfferRecord(offer, OfferDecision.PENDING, null)
+                        listener?.onStatus("Incoming request from $senderName")
+                        listener?.onIncomingOffer(offer)
+                        writeResponse(sock, 200, "PENDING|$offerId")
+                    }
+                }
                 method == "POST" && (rawPath.startsWith("/cryndal/upload") || rawPath.startsWith("/upload")) -> {
+                    val linkedRec = offerIdHeader?.let { offers[it] }
+                    if (linkedRec != null && (linkedRec.decision == OfferDecision.DECLINED || linkedRec.decision == OfferDecision.CANCELLED)) {
+                        writeResponse(sock, 403, "DECLINED")
+                        return
+                    }
                     val rawName = encodedNameB64?.let { ShareNetwork.decodeNameB64(it) }
                         ?: queryParam(rawPath, "name")
                         ?: "received_file"
@@ -218,6 +318,25 @@ class TransferServer(private val context: Context) {
             if (running) listener?.onStatus("Connection error: ${e.message}")
         } finally {
             try { sock.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun drainSmallBody(input: InputStream, contentLength: Long) {
+        if (contentLength <= 0L) return
+        var left = minOf(contentLength, 64L * 1024L)
+        val buf = ByteArray(1024)
+        while (left > 0) {
+            val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (n <= 0) break
+            left -= n
+        }
+    }
+
+    private fun cleanupExpiredOffers() {
+        val cutoff = System.currentTimeMillis() - 10L * 60L * 1000L
+        val it = offers.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value.createdAtMs < cutoff) it.remove()
         }
     }
 
@@ -395,6 +514,7 @@ class TransferServer(private val context: Context) {
     private fun writeResponse(sock: Socket, status: Int, bodyText: String) {
         val reason = when (status) {
             200 -> "OK"
+            403 -> "Forbidden"
             404 -> "Not Found"
             else -> "Internal Server Error"
         }

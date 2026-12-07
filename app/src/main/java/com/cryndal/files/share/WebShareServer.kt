@@ -143,6 +143,14 @@ class WebShareServer(private val context: Context) {
             val path = (parts.getOrNull(1) ?: "/").substringBefore('?')
 
             when {
+                method == "OPTIONS" -> {
+                    val out = sock.getOutputStream()
+                    out.write(
+                        "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nConnection: close\r\n\r\n"
+                            .toByteArray(Charsets.UTF_8)
+                    )
+                    out.flush()
+                }
                 path == "/" || path.isEmpty() -> {
                     serveIndex(sock, headOnly = method == "HEAD")
                     if (method != "HEAD") listener?.onLog("Browser connected: ${sock.inetAddress.hostAddress}")
