@@ -337,6 +337,22 @@ class WifiDirectController(private val context: Context) {
         }
     }
 
+    private val serviceNudgeRunnable = Runnable {
+        val m = manager ?: return@Runnable
+        val c = channel ?: return@Runnable
+        try {
+            @SuppressLint("MissingPermission")
+            fun nudge() {
+                m.discoverServices(c, null)
+                m.requestPeers(c) { list ->
+                    val items = list?.deviceList?.toList() ?: emptyList()
+                    if (items.isNotEmpty()) listener?.onPeersChanged(items)
+                }
+            }
+            nudge()
+        } catch (_: Throwable) {}
+    }
+
     @SuppressLint("MissingPermission")
     fun scanPeers() {
         if (!isSupported()) {
@@ -347,6 +363,39 @@ class WifiDirectController(private val context: Context) {
         listener?.onStatusChanged("Scanning nearby devices…")
         val m = manager ?: return
         val c = channel ?: return
+        handler.removeCallbacks(serviceNudgeRunnable)
+
+        // Immediately surface any already-known P2P peers
+        try {
+            m.requestPeers(c) { list ->
+                val items = list?.deviceList?.toList() ?: emptyList()
+                if (items.isNotEmpty()) listener?.onPeersChanged(items)
+            }
+        } catch (_: Throwable) {}
+
+        fun fallbackDiscoverPeers() {
+            try {
+                m.discoverPeers(c, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        m.requestPeers(c) { list ->
+                            val items = list?.deviceList?.toList() ?: emptyList()
+                            if (items.isNotEmpty()) listener?.onPeersChanged(items)
+                        }
+                    }
+
+                    override fun onFailure(reason: Int) {
+                        val hint = when (reason) {
+                            WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct unsupported"
+                            WifiP2pManager.BUSY -> "Wi-Fi Direct busy — tap Scan or Scan QR"
+                            else -> "Ensure Wi-Fi & Location are ON (or Scan QR)"
+                        }
+                        listener?.onStatusChanged(hint)
+                    }
+                })
+            } catch (t: Throwable) {
+                listener?.onStatusChanged("Scan error: ${t.message}")
+            }
+        }
 
         try {
             m.setDnsSdResponseListeners(
@@ -380,36 +429,26 @@ class WifiDirectController(private val context: Context) {
             m.addServiceRequest(c, req, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
                     try {
+                        // discoverServices() runs P2P find + DNS-SD query together;
+                        // do NOT concurrently call discoverPeers() or wpa_supplicant drops DNS-SD!
                         m.discoverServices(c, object : WifiP2pManager.ActionListener {
-                            override fun onSuccess() {}
-                            override fun onFailure(reason: Int) {}
+                            override fun onSuccess() {
+                                handler.postDelayed(serviceNudgeRunnable, 2200L)
+                            }
+                            override fun onFailure(reason: Int) {
+                                fallbackDiscoverPeers()
+                            }
                         })
-                    } catch (_: Throwable) {}
-                }
-                override fun onFailure(reason: Int) {}
-            })
-        } catch (_: Throwable) {}
-
-        try {
-            m.discoverPeers(c, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    m.requestPeers(c) { list ->
-                        val items = list?.deviceList?.toList() ?: emptyList()
-                        if (items.isNotEmpty()) listener?.onPeersChanged(items)
+                    } catch (_: Throwable) {
+                        fallbackDiscoverPeers()
                     }
                 }
-
                 override fun onFailure(reason: Int) {
-                    val hint = when (reason) {
-                        WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct unsupported"
-                        WifiP2pManager.BUSY -> "Wi-Fi Direct busy — tap Rescan"
-                        else -> "Ensure Wi-Fi & Location are ON"
-                    }
-                    listener?.onStatusChanged(hint)
+                    fallbackDiscoverPeers()
                 }
             })
-        } catch (t: Throwable) {
-            listener?.onStatusChanged("Scan error: ${t.message}")
+        } catch (_: Throwable) {
+            fallbackDiscoverPeers()
         }
     }
 

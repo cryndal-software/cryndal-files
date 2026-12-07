@@ -89,6 +89,7 @@ dependencies {
     implementation(libs.junrar)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    implementation(libs.zxing.core)
     // debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

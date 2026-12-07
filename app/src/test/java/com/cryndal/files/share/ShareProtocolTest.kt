@@ -9,6 +9,10 @@ package com.cryndal.files.share
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -276,5 +280,41 @@ class ShareProtocolTest {
         val json = Json.encodeToString(original)
         val decoded = Json { ignoreUnknownKeys = true }.decodeFromString<List<ShareQueuedItem>>(json)
         assertEquals(original, decoded)
+    }
+
+    @Test
+    fun qrParser_andZxingRoundtrip_parsesWifiDirectAndHttpPayloads() {
+        val creds = HotspotCredentials(
+            ssid = "AndroidShare_5500",
+            passphrase = "pass;word\\:test",
+            ip = "192.168.43.1",
+            port = 8095
+        )
+        val payload = creds.wifiQrPayload()
+        val bmp = QrCode.renderBitmap(payload, targetSizePx = 360)!!
+        val pixels = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+
+        val decodedQr = QRCodeReader().decode(
+            BinaryBitmap(HybridBinarizer(RGBLuminanceSource(bmp.width, bmp.height, pixels)))
+        ).text
+        assertEquals(payload, decodedQr)
+
+        val parsedWifi = ShareQrParser.parse(decodedQr)
+        assertTrue(parsedWifi is ParsedShareQr.WifiHotspot)
+        val wifi = parsedWifi as ParsedShareQr.WifiHotspot
+        assertEquals("AndroidShare_5500", wifi.ssid)
+        assertEquals("pass;word\\:test", wifi.passphrase)
+
+        val directPayload = ShareQrParser.buildDirectQrPayload("Galaxy Phone", "192.168.1.42", 8095)
+        val parsedDirect = ShareQrParser.parse(directPayload) as ParsedShareQr.DirectIp
+        assertEquals("Galaxy Phone", parsedDirect.name)
+        assertEquals("192.168.1.42", parsedDirect.ip)
+        assertEquals(8095, parsedDirect.port)
+
+        val parsedHttp = ShareQrParser.parse("http://192.168.43.1:${ShareNetwork.BROWSER_PORT}") as ParsedShareQr.DirectIp
+        assertEquals("192.168.43.1", parsedHttp.ip)
+        assertEquals(ShareNetwork.TRANSFER_PORT, parsedHttp.port)
+        assertTrue(parsedHttp.fromBrowserPort)
     }
 }

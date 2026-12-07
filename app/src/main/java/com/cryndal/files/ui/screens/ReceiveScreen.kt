@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -230,16 +234,56 @@ fun ReceiveScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // Instant Wi-Fi QR & Credentials (so any Sender can join even on strict OEM phones!)
-            st.hotspotCreds?.let { creds ->
+            // Instant Wi-Fi QR & Credentials (so any Sender can join in 1 second via Scan QR!)
+            val creds = st.hotspotCreds
+            if (creds != null) {
                 HotspotQrJoinCard(
                     title = "Instant Wi-Fi Direct / Hotspot",
-                    subtitle = st.hotspotHint ?: "Sender auto-discovers this phone, or scan QR with Camera / Wi-Fi settings",
+                    subtitle = st.hotspotHint ?: "Tap Scan QR on Send screen for instant connect",
                     creds = creds,
                     qrBitmap = st.wifiQrBitmap,
                     accent = c.teal,
                     modifier = Modifier.padding(bottom = 12.dp)
                 )
+            } else if (st.fallbackDirectQrBitmap != null && st.localInterfaces.isNotEmpty()) {
+                val primary = st.localInterfaces.first()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(c.card)
+                        .border(1.dp, c.blue.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Instant Connect QR",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textPrimary
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "Tap Scan QR on Sender (Same Wi-Fi) for instant pairing",
+                        fontSize = 12.sp,
+                        color = c.textSecondary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                            .padding(10.dp)
+                    ) {
+                        Image(
+                            bitmap = st.fallbackDirectQrBitmap!!.asImageBitmap(),
+                            contentDescription = "Direct connect QR for ${primary.ip}",
+                            filterQuality = FilterQuality.None,
+                            modifier = Modifier.size(154.dp)
+                        )
+                    }
+                }
             }
 
             // Auto-accept toggle card

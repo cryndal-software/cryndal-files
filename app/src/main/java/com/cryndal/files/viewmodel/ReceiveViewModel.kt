@@ -21,6 +21,7 @@ import com.cryndal.files.share.PeerDiscovery
 import com.cryndal.files.share.QrCode
 import com.cryndal.files.share.ReceivedShareFile
 import com.cryndal.files.share.ShareNetwork
+import com.cryndal.files.share.ShareQrParser
 import com.cryndal.files.share.TransferProgress
 import com.cryndal.files.share.TransferServer
 import com.cryndal.files.share.WifiDirectController
@@ -43,6 +44,7 @@ data class ReceiveUiState(
     val hotspotBusy: Boolean = false,
     val hotspotCreds: HotspotCredentials? = null,
     val wifiQrBitmap: Bitmap? = null,
+    val fallbackDirectQrBitmap: Bitmap? = null,
     val hotspotHint: String? = null,
     val needsLocationToggle: Boolean = false,
     val pendingOffer: IncomingTransferOffer? = null,
@@ -184,7 +186,11 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
         val port = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
         val devName = _state.value.deviceName
 
-        // Register NSD/P2P radar & try LocalOnlyHotspot (API 26+) first for instant SHAREit-style AP
+        // Publish Cryndal P2P service immediately so Senders see our real name right away,
+        // then update TXT with SoftAP credentials once LocalOnlyHotspot starts.
+        direct.registerReceiverService(devName, port)
+
+        // Try LocalOnlyHotspot (API 26+) first for instant SHAREit-style AP
         if (hotspotLink.isHotspotSupported()) {
             startOfflineHotspotInternal(devName, port, fallbackToP2pGroup = true)
         } else {
@@ -235,7 +241,7 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
                             hotspotActive = true,
                             hotspotBusy = false,
                             wifiDirectStatus = "Offline Hotspot Ready",
-                            hotspotHint = "Sender will auto-detect or can scan Wi-Fi QR below"
+                            hotspotHint = "Sender can tap Scan QR for instant link, or wait for auto-discovery"
                         )
                     }
                 }
@@ -286,11 +292,23 @@ class ReceiveViewModel(application: Application) : AndroidViewModel(application)
     fun refreshNetworkInfo() {
         val ifaces = ShareNetwork.localInterfaces(ctx)
         val locOk = ShareNetwork.isLocationEnabled(ctx)
+        val currentPort = _state.value.port.takeIf { it > 0 } ?: ShareNetwork.TRANSFER_PORT
+        val devName = _state.value.deviceName
+        val primaryIp = ifaces.firstOrNull()?.ip
+        val directQr = if (_state.value.hotspotCreds == null && primaryIp != null) {
+            QrCode.renderBitmap(
+                ShareQrParser.buildDirectQrPayload(devName, primaryIp, currentPort),
+                targetSizePx = 480
+            )
+        } else {
+            null
+        }
         _state.update {
             it.copy(
                 localInterfaces = ifaces,
                 noNetwork = ifaces.isEmpty() && it.hotspotCreds == null,
                 needsLocationToggle = !locOk,
+                fallbackDirectQrBitmap = if (it.hotspotCreds == null) directQr else null,
                 statusText = if (ifaces.isEmpty() && it.hotspotCreds == null) {
                     "Enable Wi-Fi or tap Start Offline Hotspot so Sender can connect."
                 } else {

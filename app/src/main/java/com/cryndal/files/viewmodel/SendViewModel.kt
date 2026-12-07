@@ -17,9 +17,11 @@ import com.cryndal.files.share.BoundWifiConnection
 import com.cryndal.files.share.HotspotCredentials
 import com.cryndal.files.share.HotspotLinkManager
 import com.cryndal.files.share.LocalInterfaceIp
+import com.cryndal.files.share.ParsedShareQr
 import com.cryndal.files.share.PeerDiscovery
 import com.cryndal.files.share.PeerSource
 import com.cryndal.files.share.QrCode
+import com.cryndal.files.share.ShareQrParser
 import com.cryndal.files.share.ShareIntakeHelper
 import com.cryndal.files.share.ShareItemKind
 import com.cryndal.files.share.ShareNetwork
@@ -649,6 +651,203 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                 boundNetwork = ShareNetwork.allWifiNetworks(ctx).firstOrNull()
             )
         )
+    }
+
+    fun handleScannedQr(raw: String) {
+        when (val parsed = ShareQrParser.parse(raw)) {
+            is ParsedShareQr.WifiHotspot -> connectFromWifiQr(parsed.ssid, parsed.passphrase, parsed.portHint)
+            is ParsedShareQr.DirectIp -> connectFromDirectQr(parsed.name, parsed.ip, parsed.port)
+            is ParsedShareQr.Unknown -> showToast("Unrecognized QR code")
+        }
+    }
+
+    private fun connectFromWifiQr(ssid: String, passphrase: String, portHint: Int) {
+        if (_state.value.sending || _state.value.linkingHotspot) {
+            showToast("Connection or transfer already running")
+            return
+        }
+        directConnectJob?.cancel()
+        directConnectJob = viewModelScope.launch(Dispatchers.IO) {
+            if (hotspotLink.isNetworkSpecifierSupported()) {
+                _state.update {
+                    it.copy(
+                        linkingHotspot = true,
+                        lastError = null,
+                        stateTitle = "Connecting via QR to $ssid…",
+                        statusDetail = "Tap Connect if Android prompts to join $ssid."
+                    )
+                }
+                releaseBoundHotspot()
+                val bound = hotspotLink.connectToHotspotNetwork(ssid, passphrase)
+                if (bound != null) {
+                    activeBoundHotspot = bound
+                    val ports = listOf(portHint, ShareNetwork.TRANSFER_PORT, ShareNetwork.TRANSFER_PORT + 1).distinct()
+                    var hit: SharePeer? = null
+                    for (attempt in 0 until 8) {
+                        if (!isActive || hit != null) break
+                        for (p in ports) {
+                            hit = ShareNetwork.probeReceiver(
+                                context = ctx,
+                                ip = bound.gatewayIp,
+                                port = p,
+                                timeoutMs = 900,
+                                source = PeerSource.HOTSPOT,
+                                preferredNetwork = bound.network
+                            )
+                            if (hit != null) break
+                        }
+                        if (hit == null) delay(250)
+                    }
+                    val targetPeer = (hit ?: SharePeer(
+                        id = "${bound.gatewayIp}:$portHint",
+                        name = ssid,
+                        ip = bound.gatewayIp,
+                        port = portHint,
+                        source = PeerSource.HOTSPOT,
+                        ssid = ssid,
+                        passphrase = passphrase,
+                        boundNetwork = bound.network
+                    )).copy(boundNetwork = bound.network)
+
+                    _state.update { st ->
+                        st.copy(
+                            linkingHotspot = false,
+                            readyDirectPeer = targetPeer,
+                            lanPeers = (listOf(targetPeer) + st.lanPeers).distinctBy { it.ip },
+                            lastError = null,
+                            stateTitle = "Connected to ${targetPeer.name}!",
+                            statusDetail = "${targetPeer.ip}:${targetPeer.port} • Turbo Link ready"
+                        )
+                    }
+                    if (_state.value.items.isNotEmpty()) {
+                        sendToPeer(targetPeer)
+                    } else {
+                        showToast("Linked to ${targetPeer.name} — add files to send")
+                    }
+                    return@launch
+                }
+
+                _state.update {
+                    it.copy(
+                        linkingHotspot = false,
+                        stateTitle = "Could not join $ssid",
+                        statusDetail = "Tap Connect on the Wi-Fi prompt or join $ssid in Wi-Fi settings, then tap Detect Hotspot.",
+                        lastError = "QR Hotspot join to $ssid timed out or was cancelled."
+                    )
+                }
+            } else {
+                // Legacy Android 5-9 fallback: probe gateways or guide user to connect in Wi-Fi settings
+                _state.update {
+                    it.copy(
+                        linkingHotspot = true,
+                        stateTitle = "Joining $ssid…",
+                        statusDetail = "Connect to $ssid (Pass: $passphrase) if not auto-connected."
+                    )
+                }
+                val legacyConnected = tryLegacyWifiConnect(ssid, passphrase)
+                if (legacyConnected) {
+                    delay(1800)
+                    val gw = PeerDiscovery.probeGatewaysNow(ctx).firstOrNull()
+                    if (gw != null) {
+                        _state.update { st ->
+                            st.copy(
+                                linkingHotspot = false,
+                                readyDirectPeer = gw,
+                                lanPeers = (listOf(gw) + st.lanPeers).distinctBy { it.ip },
+                                stateTitle = "Connected to ${gw.name}!"
+                            )
+                        }
+                        if (_state.value.items.isNotEmpty()) sendToPeer(gw)
+                        return@launch
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        linkingHotspot = false,
+                        stateTitle = "Connect Wi-Fi to $ssid",
+                        statusDetail = "Password: $passphrase — then tap Detect Hotspot."
+                    )
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun tryLegacyWifiConnect(ssid: String, passphrase: String): Boolean {
+        return try {
+            val wm = ctx.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                ?: return false
+            if (!wm.isWifiEnabled) wm.isWifiEnabled = true
+            val cfg = android.net.wifi.WifiConfiguration().apply {
+                SSID = "\"$ssid\""
+                if (passphrase.isEmpty()) {
+                    allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.NONE)
+                } else {
+                    preSharedKey = "\"$passphrase\""
+                }
+            }
+            val netId = wm.addNetwork(cfg)
+            if (netId == -1) return false
+            wm.disconnect()
+            val ok = wm.enableNetwork(netId, true)
+            wm.reconnect()
+            ok
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun connectFromDirectQr(name: String, ip: String, port: Int) {
+        if (_state.value.sending) {
+            showToast("Transfer already running")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update {
+                it.copy(
+                    scanning = true,
+                    lastError = null,
+                    stateTitle = "Connecting via QR to $ip…",
+                    statusDetail = "Probing receiver at $ip:$port"
+                )
+            }
+            val ports = listOf(port, ShareNetwork.TRANSFER_PORT, ShareNetwork.TRANSFER_PORT + 1).distinct()
+            val nets = ShareNetwork.allWifiNetworks(ctx)
+            var hit: SharePeer? = null
+            for (p in ports) {
+                hit = ShareNetwork.probeReceiver(
+                    context = ctx,
+                    ip = ip,
+                    port = p,
+                    timeoutMs = 1100,
+                    source = PeerSource.MANUAL,
+                    preferredNetwork = nets.firstOrNull()
+                )
+                if (hit != null) break
+            }
+            val peer = hit ?: SharePeer(
+                id = "$ip:$port",
+                name = name,
+                ip = ip,
+                port = port,
+                source = PeerSource.MANUAL,
+                boundNetwork = nets.firstOrNull()
+            )
+            _state.update { st ->
+                st.copy(
+                    scanning = false,
+                    readyDirectPeer = peer,
+                    lanPeers = (listOf(peer) + st.lanPeers).distinctBy { it.ip },
+                    stateTitle = "Found ${peer.name}!",
+                    statusDetail = "${peer.ip}:${peer.port}"
+                )
+            }
+            if (_state.value.items.isNotEmpty()) {
+                sendToPeer(peer)
+            } else {
+                showToast("Ready: ${peer.name} — pick files to send")
+            }
+        }
     }
 
     fun sendToPeer(peer: SharePeer) {

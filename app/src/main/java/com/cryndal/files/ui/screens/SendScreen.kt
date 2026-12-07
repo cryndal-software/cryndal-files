@@ -7,11 +7,13 @@
  */
 package com.cryndal.files.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.wifi.p2p.WifiP2pDevice
 import android.provider.Settings
@@ -19,6 +21,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -97,6 +100,7 @@ fun SendScreen(
     var initialized by rememberSaveable { mutableStateOf(false) }
     var autoPickedOnce by rememberSaveable { mutableStateOf(false) }
     var showManualIpDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
 
     val keepScreenOn = st.sending || st.linkingHotspot || st.browserRunning
     DisposableEffect(ctx, keepScreenOn) {
@@ -115,6 +119,26 @@ fun SendScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         viewModel.onPermissionResult(results.values.all { it })
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showQrScanner = true
+        } else {
+            viewModel.showToast("Allow Camera permission to scan Receive QR")
+        }
+    }
+
+    fun openQrScanner() {
+        val hasCam = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasCam) {
+            showQrScanner = true
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -298,6 +322,12 @@ fun SendScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             PillButton(
+                                label = "Scan QR",
+                                color = c.teal,
+                                onClick = { openQrScanner() },
+                                modifier = Modifier.testTag("btn_scan_qr_direct")
+                            )
+                            GhostActionButton(
                                 label = if (st.scanning) "Scanning…" else "Scan Nearby",
                                 color = c.teal,
                                 onClick = { viewModel.startDirectScan() },
@@ -352,8 +382,19 @@ fun SendScreen(
                         )
                     }
 
-                    // Wi-Fi Direct / DNS-SD SoftAP peers
-                    st.p2pPeers.forEach { device ->
+                    // Wi-Fi Direct / DNS-SD SoftAP peers (Cryndal resolved Hotspot links first)
+                    val sortedP2pPeers = remember(st.p2pPeers, st.p2pServiceDetails) {
+                        st.p2pPeers.sortedByDescending { dev ->
+                            val svc = st.p2pServiceDetails[dev.deviceAddress]
+                            when {
+                                svc?.ssid != null -> 3
+                                svc != null -> 2
+                                dev.status == WifiP2pDevice.CONNECTED -> 1
+                                else -> 0
+                            }
+                        }
+                    }
+                    sortedP2pPeers.forEach { device ->
                         val svc = st.p2pServiceDetails[device.deviceAddress]
                         val hwName = device.deviceName?.trim()?.takeIf { it.isNotEmpty() }
                             ?: device.deviceAddress ?: "Android"
@@ -390,7 +431,7 @@ fun SendScreen(
                     if (st.lanPeers.isEmpty() && st.p2pPeers.isEmpty() && st.readyDirectPeer == null) {
                         HintCard(
                             title = if (st.scanning) "Looking for Cryndal Receive…" else "No nearby phone detected yet",
-                            body = "Tip: Open Receive on the other phone. If Wi-Fi Direct discovery is slow on your phone, scan the Wi-Fi QR shown on Receive or switch to Browser mode."
+                            body = "Fastest tip: Tap Scan QR and point at the QR shown on the Receive screen — links in 1 second without waiting!"
                         )
                     }
                 }
@@ -404,8 +445,17 @@ fun SendScreen(
                         active = st.scanning,
                         badgeColor = c.blue
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             PillButton(
+                                label = "Scan QR",
+                                color = c.teal,
+                                onClick = { openQrScanner() },
+                                modifier = Modifier.testTag("btn_scan_qr_lan")
+                            )
+                            GhostActionButton(
                                 label = if (st.scanning) "Scanning…" else "Scan Wi-Fi",
                                 color = c.blue,
                                 onClick = { viewModel.startLanScan() },
@@ -688,6 +738,16 @@ fun SendScreen(
                 }
             }
         }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onScanned = { raw ->
+                showQrScanner = false
+                viewModel.handleScannedQr(raw)
+            }
+        )
     }
 
     if (showManualIpDialog) {
