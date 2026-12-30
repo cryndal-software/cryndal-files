@@ -21,16 +21,20 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.cryndal.files.data.ExternalIntentRouter
+import com.cryndal.files.data.ExternalOpenKind
 import com.cryndal.files.share.ShareIntakeHelper
 import com.cryndal.files.share.ShareQueuedItem
 import com.cryndal.files.ui.navigation.AppRoute
 import com.cryndal.files.ui.screens.ApkViewerScreen
+import com.cryndal.files.ui.screens.AudioPlayerScreen
 import com.cryndal.files.ui.screens.HomeAndBrowserScreen
 import com.cryndal.files.ui.screens.ImageViewerScreen
 import com.cryndal.files.ui.screens.PickFilesScreen
 import com.cryndal.files.ui.screens.ReceiveScreen
 import com.cryndal.files.ui.screens.SendScreen
 import com.cryndal.files.ui.screens.TextViewerScreen
+import com.cryndal.files.ui.screens.VideoPlayerScreen
 import com.cryndal.files.ui.screens.ZipViewerScreen
 import com.cryndal.files.ui.theme.CryndalFilesTheme
 import com.cryndal.files.viewmodel.MainViewModel
@@ -45,12 +49,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingShareIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             val mainViewModel: MainViewModel = viewModel()
             val mainState by mainViewModel.state.collectAsStateWithLifecycle()
             val externalShareNonce by ShareIntakeHelper.pendingExternalNonce.collectAsStateWithLifecycle()
+            val externalOpen by ExternalIntentRouter.pending.collectAsStateWithLifecycle()
 
             CryndalFilesTheme(themeMode = mainState.themeMode) {
                 val navController = rememberNavController()
@@ -63,6 +68,26 @@ class MainActivity : ComponentActivity() {
                             navController.navigate(AppRoute.Send(intakeNonce = externalShareNonce)) {
                                 launchSingleTop = true
                             }
+                        }
+                    }
+                }
+
+                // Auto-open Cryndal Player / Image Viewer / Archive Viewer for external ACTION_VIEW intents
+                LaunchedEffect(externalOpen?.nonce) {
+                    val req = externalOpen ?: return@LaunchedEffect
+                    ExternalIntentRouter.consumePending()
+                    when (req.kind) {
+                        ExternalOpenKind.VIDEO -> navController.navigate(AppRoute.VideoPlayer(req.pathOrUri, req.displayName)) {
+                            launchSingleTop = true
+                        }
+                        ExternalOpenKind.AUDIO -> navController.navigate(AppRoute.AudioPlayer(req.pathOrUri, req.displayName)) {
+                            launchSingleTop = true
+                        }
+                        ExternalOpenKind.IMAGE -> navController.navigate(AppRoute.ImageViewer(req.pathOrUri, req.displayName)) {
+                            launchSingleTop = true
+                        }
+                        ExternalOpenKind.ARCHIVE -> navController.navigate(AppRoute.ZipViewer(req.pathOrUri, req.displayName)) {
+                            launchSingleTop = true
                         }
                     }
                 }
@@ -85,6 +110,12 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenImage = { path, name ->
                                 navController.navigate(AppRoute.ImageViewer(path, name))
+                            },
+                            onOpenVideo = { path, name ->
+                                navController.navigate(AppRoute.VideoPlayer(path, name))
+                            },
+                            onOpenAudio = { path, name ->
+                                navController.navigate(AppRoute.AudioPlayer(path, name))
                             },
                             onOpenZip = { path, name ->
                                 navController.navigate(AppRoute.ZipViewer(path, name))
@@ -178,6 +209,24 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    composable<AppRoute.VideoPlayer> { backStackEntry ->
+                        val route = backStackEntry.toRoute<AppRoute.VideoPlayer>()
+                        VideoPlayerScreen(
+                            path = route.path,
+                            name = route.name,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AppRoute.AudioPlayer> { backStackEntry ->
+                        val route = backStackEntry.toRoute<AppRoute.AudioPlayer>()
+                        AudioPlayerScreen(
+                            path = route.path,
+                            name = route.name,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
                     composable<AppRoute.ZipViewer> { backStackEntry ->
                         val route = backStackEntry.toRoute<AppRoute.ZipViewer>()
                         ZipViewerScreen(
@@ -189,6 +238,12 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenImage = { p, n ->
                                 navController.navigate(AppRoute.ImageViewer(p, n))
+                            },
+                            onOpenVideo = { p, n ->
+                                navController.navigate(AppRoute.VideoPlayer(p, n))
+                            },
+                            onOpenAudio = { p, n ->
+                                navController.navigate(AppRoute.AudioPlayer(p, n))
                             },
                             onOpenApk = { p, n ->
                                 navController.navigate(AppRoute.ApkViewer(p, n))
@@ -218,13 +273,21 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleIncomingShareIntent(intent: Intent?) {
-        if (ShareIntakeHelper.isShareIntent(intent)) {
-            lifecycleScope.launch {
-                ShareIntakeHelper.ingestIntent(applicationContext, intent)
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        when {
+            ShareIntakeHelper.isShareIntent(intent) -> {
+                lifecycleScope.launch {
+                    ShareIntakeHelper.ingestIntent(applicationContext, intent)
+                }
+            }
+            ExternalIntentRouter.isViewIntent(intent) -> {
+                lifecycleScope.launch {
+                    ExternalIntentRouter.ingest(applicationContext, intent)
+                }
             }
         }
     }

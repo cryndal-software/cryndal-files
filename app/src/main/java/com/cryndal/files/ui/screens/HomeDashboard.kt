@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -41,7 +42,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +57,7 @@ import com.cryndal.files.R
 import com.cryndal.files.data.FileUtils
 import com.cryndal.files.data.MediaCategory
 import com.cryndal.files.ui.theme.LocalCryndalColors
+import com.cryndal.files.ui.theme.SpaceGroteskFamily
 import com.cryndal.files.viewmodel.HomeStats
 import java.io.File
 
@@ -81,51 +85,111 @@ fun HomeDashboard(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 6.dp)
     ) {
-        SectionHeader("STORAGE")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // Hero Storage Card
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(c.heroStart, c.heroEnd)
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                .padding(14.dp)
         ) {
-            StorageCard(
-                title = "Internal",
-                sub = stats.internalSub,
-                usedRatio = stats.internalRatio,
-                iconRes = R.drawable.ic_phone_w,
-                iconBg = c.teal,
-                onClick = { onOpenDir(homeDir) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("card_internal_storage")
-            )
-            StorageCard(
-                title = stats.diskName,
-                sub = stats.diskSub,
-                usedRatio = stats.diskRatio,
-                iconRes = R.drawable.ic_sd_w,
-                iconBg = c.blue,
-                onClick = {
-                    val dp = stats.diskPath
-                    if (dp != null && File(dp).exists()) onOpenDir(File(dp))
-                    else onNoDisk()
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("card_external_disk")
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "STORAGE OVERVIEW",
+                            fontFamily = SpaceGroteskFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF8EF5E7),
+                            letterSpacing = 1.4.sp
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (stats.internalRatio > 0f) {
+                                "${(stats.internalRatio * 100).toInt()}% internal used"
+                            } else {
+                                "Ready to explore"
+                            },
+                            fontFamily = SpaceGroteskFamily,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_phone_w),
+                            contentDescription = "Storage",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                // Internal + External cards nested inside sleek glassmorphic strip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HeroStorageTile(
+                        title = "Internal",
+                        sub = stats.internalSub,
+                        usedRatio = stats.internalRatio,
+                        iconRes = R.drawable.ic_phone_w,
+                        accent = Color(0xFF2EE8D4),
+                        onClick = { onOpenDir(homeDir) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("card_internal_storage")
+                    )
+                    HeroStorageTile(
+                        title = stats.diskName,
+                        sub = stats.diskSub,
+                        usedRatio = stats.diskRatio,
+                        iconRes = R.drawable.ic_sd_w,
+                        accent = Color(0xFF7CB4FF),
+                        onClick = {
+                            val dp = stats.diskPath
+                            if (dp != null && File(dp).exists()) onOpenDir(File(dp))
+                            else onNoDisk()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("card_external_disk")
+                    )
+                }
+            }
         }
 
-        SectionHeader("CATEGORIES", topPadding = 16.dp)
+        SectionHeader("LIBRARY & MEDIA", topPadding = 18.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             CategoryTile(
-                title = "Apps",
-                sub = stats.appSub,
-                iconRes = R.drawable.ic_apps_w,
-                iconBg = c.blue,
-                onClick = onOpenApps,
-                modifier = Modifier.weight(1f).testTag("tile_app")
+                title = "Videos",
+                sub = stats.videoSub,
+                iconRes = R.drawable.ic_video_w,
+                iconBg = c.red,
+                onClick = { onOpenCategory(MediaCategory.VIDEO) },
+                modifier = Modifier.weight(1f).testTag("tile_video")
             )
             CategoryTile(
                 title = "Audio",
@@ -136,12 +200,12 @@ fun HomeDashboard(
                 modifier = Modifier.weight(1f).testTag("tile_audio")
             )
             CategoryTile(
-                title = "Docs",
-                sub = stats.docSub,
-                iconRes = R.drawable.ic_doc_w,
-                iconBg = c.beige,
-                onClick = { onOpenCategory(MediaCategory.DOC) },
-                modifier = Modifier.weight(1f).testTag("tile_document")
+                title = "Images",
+                sub = stats.imageSub,
+                iconRes = R.drawable.ic_image_w,
+                iconBg = c.teal,
+                onClick = { onOpenCategory(MediaCategory.IMAGE) },
+                modifier = Modifier.weight(1f).testTag("tile_image")
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -150,12 +214,20 @@ fun HomeDashboard(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             CategoryTile(
-                title = "Images",
-                sub = stats.imageSub,
-                iconRes = R.drawable.ic_image_w,
-                iconBg = c.teal,
-                onClick = { onOpenCategory(MediaCategory.IMAGE) },
-                modifier = Modifier.weight(1f).testTag("tile_image")
+                title = "Docs",
+                sub = stats.docSub,
+                iconRes = R.drawable.ic_doc_w,
+                iconBg = c.beige,
+                onClick = { onOpenCategory(MediaCategory.DOC) },
+                modifier = Modifier.weight(1f).testTag("tile_document")
+            )
+            CategoryTile(
+                title = "Apps",
+                sub = stats.appSub,
+                iconRes = R.drawable.ic_apps_w,
+                iconBg = c.blue,
+                onClick = onOpenApps,
+                modifier = Modifier.weight(1f).testTag("tile_app")
             )
             CategoryTile(
                 title = "Recent",
@@ -165,17 +237,32 @@ fun HomeDashboard(
                 onClick = { onOpenCategory(MediaCategory.RECENT) },
                 modifier = Modifier.weight(1f).testTag("tile_recent")
             )
-            CategoryTile(
-                title = "Videos",
-                sub = stats.videoSub,
-                iconRes = R.drawable.ic_video_w,
-                iconBg = c.red,
-                onClick = { onOpenCategory(MediaCategory.VIDEO) },
-                modifier = Modifier.weight(1f).testTag("tile_video")
+        }
+
+        SectionHeader("TURBOSHARE • OFFLINE", topPadding = 18.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ShareCard(
+                title = "Send",
+                sub = "Wi-Fi Direct / QR / Web",
+                iconRes = R.drawable.ic_upload_w,
+                iconBg = c.teal,
+                onClick = onOpenSend,
+                modifier = Modifier.weight(1f).testTag("card_send")
+            )
+            ShareCard(
+                title = "Receive",
+                sub = "Instant QR pairing",
+                iconRes = R.drawable.ic_download_w,
+                iconBg = c.blue,
+                onClick = onOpenReceive,
+                modifier = Modifier.weight(1f).testTag("card_receive")
             )
         }
 
-        SectionHeader("SYSTEM & SHORTCUTS", topPadding = 16.dp)
+        SectionHeader("SYSTEM & SHORTCUTS", topPadding = 18.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -223,38 +310,15 @@ fun HomeDashboard(
             )
             CompactShortcutCard(
                 title = "Root Manager",
-                sub = if (rootActive) "Root / directory" else "Browse Root (/)",
-                badgeColor = if (rootActive) c.teal else c.grayBlue,
+                sub = if (rootActive) "Root / active" else "Browse Root (/)",
+                badgeColor = if (rootActive) c.green else c.grayBlue,
                 iconRes = R.drawable.ic_hash_w,
                 iconBg = if (rootActive) c.red else c.grayBlue,
                 onClick = onOpenRootDir,
                 modifier = Modifier.weight(1f).testTag("card_root_manager")
             )
         }
-
-        SectionHeader("SHARE OVER WI-FI", topPadding = 16.dp)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ShareCard(
-                title = "Send",
-                sub = "Wi-Fi Direct / LAN / Browser",
-                iconRes = R.drawable.ic_upload_w,
-                iconBg = c.teal,
-                onClick = onOpenSend,
-                modifier = Modifier.weight(1f).testTag("card_send")
-            )
-            ShareCard(
-                title = "Receive",
-                sub = "Scan QR or connect",
-                iconRes = R.drawable.ic_download_w,
-                iconBg = c.blue,
-                onClick = onOpenReceive,
-                modifier = Modifier.weight(1f).testTag("card_receive")
-            )
-        }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -263,71 +327,64 @@ private fun SectionHeader(title: String, topPadding: Dp = 10.dp) {
     val c = LocalCryndalColors.current
     Text(
         text = title,
+        fontFamily = SpaceGroteskFamily,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         color = c.sectionHeader,
-        letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(top = topPadding, bottom = 8.dp, start = 2.dp)
+        letterSpacing = 1.3.sp,
+        modifier = Modifier.padding(top = topPadding, bottom = 9.dp, start = 4.dp)
     )
 }
 
 @Composable
-private fun StorageCard(
+private fun HeroStorageTile(
     title: String,
     sub: String,
     usedRatio: Float,
     @DrawableRes iconRes: Int,
-    iconBg: Color,
+    accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val c = LocalCryndalColors.current
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(c.card)
-            .border(1.dp, c.divider.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.11f))
+            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(iconBg.copy(alpha = 0.16f)),
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(accent.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = title,
-                    tint = iconBg,
-                    modifier = Modifier.size(20.dp)
+                    tint = accent,
+                    modifier = Modifier.size(16.dp)
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = c.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (usedRatio > 0f) "${(usedRatio * 100).toInt()}% used" else "Tap to open",
-                    fontSize = 11.sp,
-                    color = iconBg,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = title,
+                fontFamily = SpaceGroteskFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(
             progress = { usedRatio.coerceIn(0f, 1f) },
-            color = iconBg,
-            trackColor = c.progressTrack,
+            color = accent,
+            trackColor = Color.White.copy(alpha = 0.18f),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(5.dp)
@@ -337,7 +394,7 @@ private fun StorageCard(
         Text(
             text = sub,
             fontSize = 11.sp,
-            color = c.textSecondary,
+            color = Color.White.copy(alpha = 0.80f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -357,18 +414,18 @@ private fun CompactShortcutCard(
     val c = LocalCryndalColors.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(c.card)
-            .border(1.dp, c.divider.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .border(1.dp, c.cardBorder, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconBg.copy(alpha = 0.16f)),
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(iconBg.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -389,13 +446,23 @@ private fun CompactShortcutCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = sub,
-                fontSize = 11.sp,
-                color = badgeColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(badgeColor)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = sub,
+                    fontSize = 11.sp,
+                    color = badgeColor,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -412,18 +479,22 @@ private fun CategoryTile(
     val c = LocalCryndalColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(c.card)
-            .border(1.dp, c.divider.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .border(1.dp, c.cardBorder, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(iconBg.copy(alpha = 0.16f)),
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(iconBg.copy(alpha = 0.22f), iconBg.copy(alpha = 0.08f))
+                    )
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -433,9 +504,10 @@ private fun CategoryTile(
                 modifier = Modifier.size(22.dp)
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(9.dp))
         Text(
             text = title,
+            fontFamily = SpaceGroteskFamily,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             color = c.textPrimary,
@@ -467,31 +539,41 @@ private fun ShareCard(
     val c = LocalCryndalColors.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(iconBg.copy(alpha = 0.11f))
-            .border(1.dp, iconBg.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(iconBg.copy(alpha = 0.16f), iconBg.copy(alpha = 0.06f))
+                )
+            )
+            .border(1.dp, iconBg.copy(alpha = 0.34f), RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 16.dp),
+            .padding(horizontal = 12.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(42.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(iconBg),
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(iconBg, iconBg.copy(alpha = 0.80f))
+                    )
+                ),
             contentAlignment = Alignment.Center
         ) {
             Image(
                 painter = painterResource(iconRes),
                 contentDescription = title,
-                modifier = Modifier.size(22.dp)
+                colorFilter = ColorFilter.tint(Color.White),
+                modifier = Modifier.size(21.dp)
             )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 16.sp,
+                fontFamily = SpaceGroteskFamily,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.textPrimary,
                 maxLines = 1
@@ -594,11 +676,12 @@ fun BookmarksDrawerContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Locations & Bookmarks",
+                fontFamily = SpaceGroteskFamily,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.textPrimary,
@@ -633,6 +716,8 @@ fun BookmarksDrawerContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .combinedClickable(
                             onClick = {
                                 onClose()
@@ -646,20 +731,21 @@ fun BookmarksDrawerContent(
                                 }
                             }
                         )
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 8.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(entry.iconBg),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(entry.iconBg.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Image(
+                        Icon(
                             painter = painterResource(entry.iconRes),
                             contentDescription = entry.title,
-                            modifier = Modifier.size(22.dp)
+                            tint = entry.iconBg,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     Spacer(Modifier.width(12.dp))

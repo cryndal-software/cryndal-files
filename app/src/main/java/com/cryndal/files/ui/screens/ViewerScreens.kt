@@ -110,148 +110,11 @@ fun ImageViewerScreen(
     name: String,
     onBack: () -> Unit
 ) {
-    val ctx = LocalContext.current
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var loading by remember { mutableStateOf(true) }
-
-    val scope = rememberCoroutineScope()
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-
-    LaunchedEffect(path) {
-        loading = true
-        bitmap = withContext(Dispatchers.IO) {
-            val localFile = PrivilegedFs.materializeForRead(path, ctx.cacheDir)
-            FileUtils.decodeRotated(localFile.absolutePath, 2048)
-        }
-        loading = false
-    }
-
-    fun shareImage() {
-        scope.launch {
-            val f = withContext(Dispatchers.IO) { PrivilegedFs.materializeForRead(path, ctx.cacheDir) }
-            if (!f.exists()) {
-                Toast.makeText(ctx, "File not found", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val send = Intent(Intent.ACTION_SEND).apply {
-                putExtra(Intent.EXTRA_STREAM, FileProviderLite.uriFor(ctx, f))
-                type = FileUtils.mime(f)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            try {
-                ctx.startActivity(Intent.createChooser(send, "Share image"))
-            } catch (_: Exception) {
-                Toast.makeText(ctx, "Could not share", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        when {
-            loading -> {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-            bitmap != null -> {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                                scale = nextScale
-                                offset = if (nextScale <= 1f) Offset.Zero else offset + pan
-                            }
-                        }
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    if (scale > 1.2f) {
-                                        scale = 1f
-                                        offset = Offset.Zero
-                                    } else {
-                                        scale = 2.5f
-                                    }
-                                }
-                            )
-                        }
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
-                        }
-                )
-            }
-            else -> {
-                Text(
-                    text = "Could not open image",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-        }
-
-        // Translucent overlay bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0x99000000))
-                .statusBarsPadding()
-                .padding(start = 4.dp, top = 6.dp, end = 10.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(48.dp).testTag("image_back_button")
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_back),
-                    contentDescription = "Back",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Text(
-                text = name,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 4.dp, end = 8.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0x33FFFFFF))
-                    .clickable { shareImage() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .testTag("image_share_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Share",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-            }
-        }
-    }
+    RichImageViewerScreen(
+        path = path,
+        name = name,
+        onBack = onBack
+    )
 }
 
 private sealed interface ArchiveListRow {
@@ -272,6 +135,8 @@ fun ZipViewerScreen(
     onBack: () -> Unit,
     onOpenText: (path: String, name: String, edit: Boolean) -> Unit,
     onOpenImage: (path: String, name: String) -> Unit,
+    onOpenVideo: (path: String, name: String) -> Unit = { _, _ -> },
+    onOpenAudio: (path: String, name: String) -> Unit = { _, _ -> },
     onOpenApk: (path: String, name: String) -> Unit = { _, _ -> },
     onOpenArchive: (path: String, name: String) -> Unit = { _, _ -> }
 ) {
@@ -408,6 +273,12 @@ fun ZipViewerScreen(
                 }
                 FileUtils.isImage(out) -> {
                     onOpenImage(out.absolutePath, entry.fullPath)
+                }
+                FileUtils.isVideo(out) -> {
+                    onOpenVideo(out.absolutePath, entry.fileName)
+                }
+                FileUtils.isAudio(out) -> {
+                    onOpenAudio(out.absolutePath, entry.fileName)
                 }
                 FileUtils.isApk(out) -> {
                     onOpenApk(out.absolutePath, entry.fileName)

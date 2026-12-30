@@ -27,9 +27,15 @@ object FileUtils {
 
     private val dateFormatter = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US)
 
-    private val imageExts = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
-    private val videoExts = setOf("mp4", "mkv", "3gp", "webm", "avi", "mov", "flv", "m4v")
-    private val audioExts = setOf("mp3", "wav", "aac", "ogg", "m4a", "flac", "opus", "amr")
+    private val imageExts = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "ico")
+    private val videoExts = setOf(
+        "mp4", "mkv", "3gp", "3g2", "webm", "avi", "mov", "flv", "m4v",
+        "ts", "m2ts", "mts", "wmv", "mpg", "mpeg", "vob", "rmvb", "asf", "ogv", "divx", "f4v"
+    )
+    private val audioExts = setOf(
+        "mp3", "wav", "aac", "ogg", "oga", "m4a", "m4b", "flac", "opus", "amr",
+        "alac", "wma", "ac3", "eac3", "dts", "ape", "aiff", "aif", "mka", "wv", "tta"
+    )
     private val archiveExts = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz2", "txz", "jar")
     private val apkExts = setOf("apk", "xapk", "apks", "aab")
     private val textExts = setOf(
@@ -77,7 +83,15 @@ object FileUtils {
 
     fun isImage(file: File): Boolean = !file.isDirectory && ext(file) in imageExts
 
+    fun isImageName(name: String): Boolean = ext(name) in imageExts
+
+    fun isVideo(file: File): Boolean = !file.isDirectory && ext(file) in videoExts
+
+    fun isVideoName(name: String): Boolean = ext(name) in videoExts
+
     fun isAudio(file: File): Boolean = !file.isDirectory && ext(file) in audioExts
+
+    fun isAudioName(name: String): Boolean = ext(name) in audioExts
 
     fun isTextFile(file: File): Boolean = !file.isDirectory && ext(file) in textExts
 

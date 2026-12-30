@@ -90,6 +90,10 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(libs.zxing.core)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.nextlib.media3ext)
     // debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

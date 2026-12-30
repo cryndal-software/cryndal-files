@@ -39,6 +39,18 @@ sealed interface AppRoute {
     ) : AppRoute
 
     @Serializable
+    data class VideoPlayer(
+        val path: String,
+        val name: String
+    ) : AppRoute
+
+    @Serializable
+    data class AudioPlayer(
+        val path: String,
+        val name: String
+    ) : AppRoute
+
+    @Serializable
     data class ZipViewer(
         val path: String,
         val name: String

@@ -112,6 +112,8 @@ fun HomeAndBrowserScreen(
     onNavigateToReceive: () -> Unit,
     onOpenText: (path: String, name: String, edit: Boolean) -> Unit,
     onOpenImage: (path: String, name: String) -> Unit,
+    onOpenVideo: (path: String, name: String) -> Unit,
+    onOpenAudio: (path: String, name: String) -> Unit,
     onOpenZip: (path: String, name: String) -> Unit,
     onOpenApk: (path: String, name: String) -> Unit
 ) {
@@ -283,6 +285,22 @@ fun HomeAndBrowserScreen(
                         PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
                     }
                     onOpenImage(actual.absolutePath, f.name)
+                }
+            }
+            FileUtils.isVideo(f) -> {
+                scope.launch {
+                    val actual = withContext(Dispatchers.IO) {
+                        PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
+                    }
+                    onOpenVideo(actual.absolutePath, f.name)
+                }
+            }
+            FileUtils.isAudio(f) -> {
+                scope.launch {
+                    val actual = withContext(Dispatchers.IO) {
+                        PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
+                    }
+                    onOpenAudio(actual.absolutePath, f.name)
                 }
             }
             FileUtils.isCodeFile(f) -> onOpenText(f.absolutePath, f.name, true)
@@ -589,11 +607,18 @@ fun HomeAndBrowserScreen(
                         }
                     }
 
-                    // Redesigned 5-slot Bottom Navigation & Action Dock (No duplicates!)
+                    // Persistent Mini Audio Player Bar when audio is active
+                    MiniAudioPlayerBar(
+                        onOpenFullPlayer = { p, n -> onOpenAudio(p, n) }
+                    )
+
+                    // Redesigned 5-slot Bottom Navigation & Action Dock
                     Surface(
                         color = c.card,
-                        shadowElevation = 8.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(width = 0.5.dp, color = c.cardBorder)
                     ) {
                         Row(
                             modifier = Modifier

@@ -9,4 +9,7 @@
 <resources>
     <string name="app_name">Cryndal Files</string>
     <string name="share_target_label">Cryndal Share</string>
+    <string name="player_target_label">Cryndal Player</string>
+    <string name="image_viewer_label">Cryndal Image</string>
+    <string name="archive_viewer_label">Cryndal Archive</string>
 </resources>

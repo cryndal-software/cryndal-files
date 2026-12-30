@@ -31,4 +31,8 @@
 -keep class com.cryndal.files.shizuku.** { *; }
 -dontwarn rikka.shizuku.**
 
-
+# Media3 & NextLib FFmpeg software decoders (JNI loaded reflectively)
+-keep class androidx.media3.** { *; }
+-keep class io.github.anilbeesetti.nextlib.** { *; }
+-dontwarn androidx.media3.**
+-dontwarn io.github.anilbeesetti.nextlib.**

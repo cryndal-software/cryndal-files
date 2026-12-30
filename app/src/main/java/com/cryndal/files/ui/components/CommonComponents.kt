@@ -17,20 +17,23 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -58,6 +62,7 @@ import com.cryndal.files.R
 import com.cryndal.files.data.FileUtils
 import com.cryndal.files.data.ImageThumbnailCache
 import com.cryndal.files.ui.theme.LocalCryndalColors
+import com.cryndal.files.ui.theme.SpaceGroteskFamily
 import java.io.File
 import kotlin.math.min
 
@@ -73,7 +78,7 @@ fun CryndalTopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(c.bg)
-            .padding(start = 4.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
+            .padding(start = 6.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
@@ -82,15 +87,26 @@ fun CryndalTopBar(
                 .size(48.dp)
                 .testTag("top_back_button")
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_back),
-                contentDescription = "Back",
-                tint = c.iconDefault,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(c.card)
+                    .border(1.dp, c.cardBorder, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_back),
+                    contentDescription = "Back",
+                    tint = c.iconDefault,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
+        Spacer(Modifier.width(4.dp))
         Text(
             text = title,
+            fontFamily = SpaceGroteskFamily,
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
             color = c.textPrimary,
@@ -117,7 +133,11 @@ fun PillButton(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
-            .background(color)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(color, color.copy(alpha = 0.85f))
+                )
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
@@ -125,7 +145,7 @@ fun PillButton(
         Text(
             text = label,
             color = Color.White,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
         )
@@ -195,7 +215,7 @@ fun PulseRadar(
                     )
                 }
                 drawCircle(
-                    color = color.copy(alpha = 0.12f),
+                    color = color.copy(alpha = 0.14f),
                     radius = maxR * 0.30f
                 )
             }
@@ -234,7 +254,7 @@ fun FileThumbnail(
             contentScale = ContentScale.Crop,
             modifier = modifier
                 .size(size)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
         )
     } else {
         Image(
@@ -258,9 +278,10 @@ fun TextPromptDialog(
     var text by remember(initialValue) { mutableStateOf(initialValue) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        shape = MaterialTheme.shapes.large,
+        title = { Text(title, fontFamily = SpaceGroteskFamily, fontWeight = FontWeight.Bold) },
         text = {
-            androidx.compose.foundation.layout.Column {
+            Column {
                 if (message != null) {
                     Text(
                         text = message,
@@ -272,6 +293,7 @@ fun TextPromptDialog(
                     value = text,
                     onValueChange = { text = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("prompt_text_input")
@@ -283,7 +305,7 @@ fun TextPromptDialog(
                 onClick = { onConfirm(text.trim()) },
                 modifier = Modifier.testTag("prompt_confirm_button")
             ) {
-                Text(confirmLabel)
+                Text(confirmLabel, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

@@ -191,19 +191,45 @@ fun FileBrowserContent(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (entries.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(c.teal.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(if (searchMode) R.drawable.ic_search else R.drawable.ic_folder),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(c.teal),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Text(
-                        text = if (searchMode) "Nothing found" else "This folder is empty",
+                        text = if (searchMode) "No matching items" else "This folder is empty",
                         fontSize = 15.sp,
-                        color = c.navIcon
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (searchMode) "Try another keyword" else "Tap New to create a file or folder",
+                        fontSize = 12.sp,
+                        color = c.textSecondary
                     )
                 }
             } else if (gridMode) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 104.dp),
-                    contentPadding = PaddingValues(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(entries, key = { it.absolutePath }) { file ->
@@ -211,23 +237,23 @@ fun FileBrowserContent(
                         val isDir = meta?.isDirectory ?: file.isDirectory
                         val sizeBytes = meta?.size ?: file.length()
                         val isSel = file.absolutePath in selectedPaths
-                        val isMedia = !isDir && (FileUtils.isImage(file) || FileUtils.isAudio(file))
+                        val isMedia = !isDir && (FileUtils.isImage(file) || FileUtils.isAudio(file) || FileUtils.isVideo(file))
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSel) c.cardSel else c.card.copy(alpha = 0.65f))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSel) c.cardSel else c.card)
                                 .border(
                                     width = if (isSel) 1.5.dp else 1.dp,
-                                    color = if (isSel) c.teal else c.divider.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(14.dp)
+                                    color = if (isSel) c.teal else c.cardBorder,
+                                    shape = RoundedCornerShape(16.dp)
                                 )
                                 .combinedClickable(
                                     onClick = { onItemClick(file) },
                                     onLongClick = { onItemLongClick(file) }
                                 )
-                                .padding(8.dp),
+                                .padding(9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             if (isDir) {
@@ -247,7 +273,7 @@ fun FileBrowserContent(
                             Text(
                                 text = file.name,
                                 fontSize = 12.sp,
-                                fontWeight = if (isMedia || isDir) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (isMedia || isDir) FontWeight.SemiBold else FontWeight.Medium,
                                 color = c.textPrimary,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -257,7 +283,7 @@ fun FileBrowserContent(
                             Text(
                                 text = if (isDir) "Folder" else FileUtils.formatSize(sizeBytes),
                                 fontSize = 10.sp,
-                                color = c.navIcon,
+                                color = c.textSecondary,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -268,7 +294,7 @@ fun FileBrowserContent(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(vertical = 4.dp)
+                    contentPadding = PaddingValues(vertical = 6.dp)
                 ) {
                     items(entries, key = { it.absolutePath }) { file ->
                         val meta = entryMeta[file.absolutePath]
@@ -277,17 +303,19 @@ fun FileBrowserContent(
                         val mtime = meta?.lastModifiedMs?.takeIf { it > 0L } ?: file.lastModified()
                         val perms = meta?.permissions?.takeIf { it.isNotEmpty() }
                         val isSel = file.absolutePath in selectedPaths
-                        val isMedia = !isDir && (FileUtils.isImage(file) || FileUtils.isAudio(file))
+                        val isMedia = !isDir && (FileUtils.isImage(file) || FileUtils.isAudio(file) || FileUtils.isVideo(file))
+                        val extBadge = if (!isDir) FileUtils.ext(file).takeIf { it.length in 2..4 }?.uppercase() else null
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 3.5.dp)
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(if (isSel) c.cardSel else c.card)
-                                .then(
-                                    if (isSel) Modifier.border(1.dp, c.teal, RoundedCornerShape(12.dp))
-                                    else Modifier
+                                .border(
+                                    width = if (isSel) 1.5.dp else 1.dp,
+                                    color = if (isSel) c.teal else c.cardBorder,
+                                    shape = RoundedCornerShape(16.dp)
                                 )
                                 .combinedClickable(
                                     onClick = { onItemClick(file) },
@@ -300,12 +328,12 @@ fun FileBrowserContent(
                                 Image(
                                     painter = painterResource(R.drawable.ic_folder),
                                     contentDescription = file.name,
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(42.dp)
                                 )
                             } else {
                                 FileThumbnail(
                                     file = file,
-                                    size = if (isMedia) 48.dp else 40.dp,
+                                    size = if (isMedia) 48.dp else 42.dp,
                                     reqPx = 128
                                 )
                             }
@@ -313,13 +341,13 @@ fun FileBrowserContent(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = file.name,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (isMedia || isDir) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = if (isMedia || isDir) FontWeight.SemiBold else FontWeight.Medium,
                                     color = c.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(Modifier.height(2.dp))
+                                Spacer(Modifier.height(3.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     val dateText = if (mtime > 0L) FileUtils.formatDate(mtime) else ""
                                     val sub = buildString {
@@ -360,6 +388,22 @@ fun FileBrowserContent(
                                         contentDescription = "Selected",
                                         colorFilter = ColorFilter.tint(Color.White),
                                         modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else if (extBadge != null && (FileUtils.isVideo(file) || FileUtils.isAudio(file))) {
+                                val badgeColor = if (FileUtils.isVideo(file)) c.red else c.orange
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(badgeColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = extBadge,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeColor
                                     )
                                 }
                             }

@@ -8,7 +8,9 @@
 package com.cryndal.files.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -18,8 +20,30 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cryndal.files.R
+
+val PlusJakartaSansFamily = FontFamily(
+    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans, FontWeight.Bold)
+)
+
+val SpaceGroteskFamily = FontFamily(
+    Font(R.font.space_grotesk, FontWeight.Medium),
+    Font(R.font.space_grotesk, FontWeight.SemiBold),
+    Font(R.font.space_grotesk, FontWeight.Bold)
+)
+
+val JetBrainsMonoFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium)
+)
 
 @Immutable
 data class CryndalPalette(
@@ -45,70 +69,149 @@ data class CryndalPalette(
     val progressTrack: Color,
     val progressFill: Color,
     val scrim: Color,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val cardElevated: Color = card,
+    val cardBorder: Color = divider.copy(alpha = 0.55f),
+    val accentCyan: Color = teal,
+    val heroStart: Color = Color(0xFF0A2A3B),
+    val heroEnd: Color = Color(0xFF006D6F)
 )
 
 val LightPalette = CryndalPalette(
-    bg = Color(0xFFF4F5F7),
+    bg = Color(0xFFF3F6FA),
     card = Color(0xFFFFFFFF),
-    cardSel = Color(0xFFD6EDEA),
-    divider = Color(0xFFE2E4E8),
-    textPrimary = Color(0xFF1B1B1B),
-    textSecondary = Color(0xFF5D6166),
-    sectionHeader = Color(0xFF80858A),
-    navIcon = Color(0xFF44494E),
-    iconDefault = Color(0xFF33373B),
-    teal = Color(0xFF00897B),
+    cardSel = Color(0xFFD8F3EE),
+    divider = Color(0xFFE0E7EF),
+    textPrimary = Color(0xFF0F1B26),
+    textSecondary = Color(0xFF56687A),
+    sectionHeader = Color(0xFF6B7F93),
+    navIcon = Color(0xFF516375),
+    iconDefault = Color(0xFF1F2F3F),
+    teal = Color(0xFF009B8A),
     tealDark = Color(0xFF00796B),
-    blue = Color(0xFF5C6BC0),
-    orange = Color(0xFFF57C00),
-    beige = Color(0xFFBCAAA4),
-    green = Color(0xFF43A047),
-    red = Color(0xFFE53935),
-    lightBlue = Color(0xFF1E88E5),
-    grayBlue = Color(0xFF78909C),
-    tan = Color(0xFFA1887F),
-    progressTrack = Color(0xFFE0E0E0),
-    progressFill = Color(0xFF1E88E5),
-    scrim = Color(0x66000000),
-    isDark = false
+    blue = Color(0xFF3B6EF5),
+    orange = Color(0xFFF58216),
+    beige = Color(0xFF8D7B68),
+    green = Color(0xFF1BA963),
+    red = Color(0xFFE53E54),
+    lightBlue = Color(0xFF0EA5E9),
+    grayBlue = Color(0xFF64748B),
+    tan = Color(0xFF9C8472),
+    progressTrack = Color(0xFFE2E8F0),
+    progressFill = Color(0xFF009B8A),
+    scrim = Color(0x73000000),
+    isDark = false,
+    cardElevated = Color(0xFFFFFFFF),
+    cardBorder = Color(0xFFE3EAF2),
+    accentCyan = Color(0xFF00B8A9),
+    heroStart = Color(0xFF0C243C),
+    heroEnd = Color(0xFF007D77)
 )
 
 val DarkPalette = CryndalPalette(
-    bg = Color(0xFF1A1A1A),
-    card = Color(0xFF212121),
-    cardSel = Color(0xFF2A2A2A),
-    divider = Color(0xFF333333),
-    textPrimary = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFB0B0B0),
-    sectionHeader = Color(0xFF909090),
-    navIcon = Color(0xFF9E9E9E),
-    iconDefault = Color(0xFFE8E8E8),
-    teal = Color(0xFF26A69A),
-    tealDark = Color(0xFF1ABC9C),
-    blue = Color(0xFF5C6BC0),
-    orange = Color(0xFFFFA726),
-    beige = Color(0xFFD7CCC8),
-    green = Color(0xFF66BB6A),
-    red = Color(0xFFE57373),
-    lightBlue = Color(0xFF64B5F6),
-    grayBlue = Color(0xFF90A4AE),
-    tan = Color(0xFFBCAAA4),
-    progressTrack = Color(0xFF333333),
-    progressFill = Color(0xFF42A5F5),
-    scrim = Color(0x99000000),
-    isDark = true
+    bg = Color(0xFF0A1118),
+    card = Color(0xFF121C26),
+    cardSel = Color(0xFF183135),
+    divider = Color(0xFF213040),
+    textPrimary = Color(0xFFF0F6FC),
+    textSecondary = Color(0xFF8FA3B8),
+    sectionHeader = Color(0xFF6B8196),
+    navIcon = Color(0xFF7D93A8),
+    iconDefault = Color(0xFFDCE7F2),
+    teal = Color(0xFF19D3BE),
+    tealDark = Color(0xFF0FB0A0),
+    blue = Color(0xFF5B8CFF),
+    orange = Color(0xFFFFA53B),
+    beige = Color(0xFFD0B8A8),
+    green = Color(0xFF34D399),
+    red = Color(0xFFFF5C72),
+    lightBlue = Color(0xFF38BDF8),
+    grayBlue = Color(0xFF94A3B8),
+    tan = Color(0xFFC2A894),
+    progressTrack = Color(0xFF1E2D3D),
+    progressFill = Color(0xFF19D3BE),
+    scrim = Color(0xA6000000),
+    isDark = true,
+    cardElevated = Color(0xFF182533),
+    cardBorder = Color(0xFF1F3042),
+    accentCyan = Color(0xFF2EE8D4),
+    heroStart = Color(0xFF0D2842),
+    heroEnd = Color(0xFF065F5B)
 )
 
 val LocalCryndalColors = staticCompositionLocalOf { LightPalette }
 
 private val CryndalTypography = Typography(
-    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold),
-    bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal),
-    labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
+    displaySmall = TextStyle(
+        fontFamily = SpaceGroteskFamily,
+        fontSize = 28.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = SpaceGroteskFamily,
+        fontSize = 22.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = SpaceGroteskFamily,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.2).sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = PlusJakartaSansFamily,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold
+    ),
+    titleSmall = TextStyle(
+        fontFamily = PlusJakartaSansFamily,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = PlusJakartaSansFamily,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 22.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = PlusJakartaSansFamily,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 20.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = PlusJakartaSansFamily,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 17.sp
+    ),
+    labelLarge = TextStyle(
+        fontFamily = PlusJakartaSansFamily,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold
+    ),
+    labelMedium = TextStyle(
+        fontFamily = SpaceGroteskFamily,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.6.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = PlusJakartaSansFamily,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.4.sp
+    )
+)
+
+private val CryndalShapes = Shapes(
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
@@ -125,13 +228,15 @@ fun CryndalFilesTheme(
     val colorScheme = if (darkTheme) {
         darkColorScheme(
             primary = palette.teal,
-            onPrimary = Color.White,
+            onPrimary = Color(0xFF041C1A),
             secondary = palette.blue,
+            onSecondary = Color.White,
+            tertiary = palette.lightBlue,
             background = palette.bg,
             onBackground = palette.textPrimary,
             surface = palette.card,
             onSurface = palette.textPrimary,
-            surfaceVariant = palette.cardSel,
+            surfaceVariant = palette.cardElevated,
             onSurfaceVariant = palette.textSecondary,
             outline = palette.divider,
             error = palette.red
@@ -141,6 +246,8 @@ fun CryndalFilesTheme(
             primary = palette.teal,
             onPrimary = Color.White,
             secondary = palette.blue,
+            onSecondary = Color.White,
+            tertiary = palette.lightBlue,
             background = palette.bg,
             onBackground = palette.textPrimary,
             surface = palette.card,
@@ -156,6 +263,7 @@ fun CryndalFilesTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = CryndalTypography,
+            shapes = CryndalShapes,
             content = content
         )
     }
