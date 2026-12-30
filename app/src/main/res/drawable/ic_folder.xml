@@ -9,5 +9,16 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFB300" android:pathData="M3,6 h6 l2,2 h10 a2,2 0 0 1 2,2 v8 a2,2 0 0 1 -2,2 h-16 a2,2 0 0 1 -2,-2 v-10 a2,2 0 0 1 2,-2 z"/>
+    <!-- Back tab & deep amber layer -->
+    <path android:fillColor="#E68A00"
+        android:pathData="M4.2,4 C3.0,4 2,5.0 2,6.2 L2,17.8 C2,19.0 3.0,20 4.2,20 L19.8,20 C21.0,20 22,19.0 22,17.8 L22,8.5 C22,7.3 21.0,6.3 19.8,6.3 L11.4,6.3 L9.7,4.5 C9.3,4.2 8.8,4 8.2,4 Z" />
+    <!-- Peek sheet inside folder -->
+    <path android:fillColor="#FFF8E1"
+        android:pathData="M11.5,7.3 L19.6,7.3 C20.3,7.3 20.8,7.8 20.8,8.5 L20.8,10 L11.5,10 Z" />
+    <!-- Warm golden front flap -->
+    <path android:fillColor="#FFB72B"
+        android:pathData="M2,9.8 C2,8.7 2.9,7.8 4.0,7.8 L20.0,7.8 C21.1,7.8 22,8.7 22,9.8 L22,17.8 C22,19.0 21.0,20 19.8,20 L4.2,20 C3.0,20 2,19.0 2,17.8 Z" />
+    <!-- Subtle top highlight rim -->
+    <path android:fillColor="#FFD76A"
+        android:pathData="M4.0,7.8 L20.0,7.8 C21.1,7.8 22,8.6 22,9.4 L22,9.8 C22,9.0 21.1,8.5 20.0,8.5 L4.0,8.5 C2.9,8.5 2,9.0 2,9.8 L2,9.4 C2,8.6 2.9,7.8 4.0,7.8 Z" />
 </vector>

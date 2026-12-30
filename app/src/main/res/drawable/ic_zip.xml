@@ -9,7 +9,14 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#8D6E63" android:pathData="M6,2 h12 v20 h-12 z"/>
-    <path android:fillColor="#D7CCC8" android:pathData="M10.5,3 h3 v2 h-3 z M10.5,6 h3 v2 h-3 z M10.5,9 h3 v2 h-3 z"/>
-    <path android:fillColor="#FFFFFF" android:pathData="M10.5,12 h3 v1.6 h-1.4 v1.4 h1.4 v1.6 h-1.4 v1.4 h-1.6 v-1.4 h-1.4 v-1.6 h1.4 v-1.4 h-1.4 v-1.6 h1.4 z"/>
+    <path android:fillColor="#F97316"
+        android:pathData="M5,3.5 C5,2.67 5.67,2 6.5,2 L14.5,2 L19.5,7 L19.5,20.5 C19.5,21.33 18.83,22 18,22 L6.5,22 C5.67,22 5,21.33 5,20.5 Z" />
+    <path android:fillColor="#FED7AA"
+        android:pathData="M14.5,2 L19.5,7 L15.7,7 C15.0,7 14.5,6.5 14.5,5.8 Z" />
+    <!-- Crisp zipper teeth -->
+    <path android:fillColor="#FFF7ED"
+        android:pathData="M10.3,4 h2 v1.6 h-2 z M12.3,6 h2 v1.6 h-2 z M10.3,8 h2 v1.6 h-2 z M12.3,10 h2 v1.6 h-2 z" />
+    <!-- Zipper slider pull -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M10.2,12.8 C10.2,12.36 10.56,12 11,12 L13.4,12 C13.84,12 14.2,12.36 14.2,12.8 L14.2,17.2 C14.2,18.0 13.5,18.7 12.6,18.7 L11.8,18.7 C10.9,18.7 10.2,18.0 10.2,17.2 Z M11.4,14.8 h1.6 v2.2 h-1.6 z" />
 </vector>

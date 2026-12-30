@@ -19,7 +19,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -729,108 +738,141 @@ fun HomeAndBrowserScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
-                if (st.homeMode) {
-                    HomeDashboard(
-                        stats = st.homeStats,
-                        homeDir = st.homeDir,
-                        rootActive = st.rootAvailable,
-                        shizukuReady = shizukuStatus.serviceBound,
-                        onOpenDir = { viewModel.openDir(it) },
-                        onOpenCategory = { viewModel.openCategory(it) },
-                        onOpenApps = { showAppsSheet = true },
-                        onOpenData = { viewModel.openAndroidData() },
-                        onOpenObb = { viewModel.openAndroidObb() },
-                        onOpenRootDir = { viewModel.openRootDir() },
-                        onNoDisk = { viewModel.showToast("No external disk found") },
-                        onOpenSend = { onNavigateToSend(emptyList()) },
-                        onOpenReceive = onNavigateToReceive
-                    )
-                } else {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        val cat = st.categoryMode
-                        if (cat != null) {
-                            CategoryHeaderPill(
-                                category = cat,
-                                count = st.entries.size,
-                                onRefresh = { viewModel.openCategory(cat) },
-                                onClose = { viewModel.showHome() }
-                            )
+                AnimatedContent(
+                    targetState = st.homeMode,
+                    transitionSpec = {
+                        if (targetState) {
+                            (fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220))) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(targetScale = 0.96f, animationSpec = tween(180)))
+                        } else {
+                            (fadeIn(tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(targetScale = 1.03f, animationSpec = tween(180)))
                         }
-                        Box(modifier = Modifier.weight(1f)) {
-                            FileBrowserContent(
-                                entries = st.entries,
-                        entryMeta = st.entryMeta,
-                        selectedPaths = st.selectedPaths,
-                        selectionMode = st.selectionMode,
-                        gridMode = st.gridMode,
-                        searchMode = st.searchMode,
-                        searchBannerText = st.searchBannerText,
-                        privilegedAccessHint = st.privilegedAccessHint,
-                        clipboardCount = st.clipboardPaths.size,
-                        clipboardCut = st.clipboardCut,
-                        onPaste = {
-                            ensureNotificationPermission()
-                            viewModel.doPaste()
-                        },
-                        onClearClipboard = { viewModel.clearClipboard() },
-                        onCloseSearch = { viewModel.exitSearch() },
-                        onConnectShizuku = { viewModel.requestShizukuAccess() },
-                        onOpenRootManager = { viewModel.setShowRootManagerDialog(true) },
-                        onItemClick = { f ->
-                            if (st.selectionMode) {
-                                viewModel.toggleSelect(f)
-                            } else {
-                                openFile(f)
+                    },
+                    label = "home_browser_transition"
+                ) { isHome ->
+                    if (isHome) {
+                        HomeDashboard(
+                            stats = st.homeStats,
+                            homeDir = st.homeDir,
+                            rootActive = st.rootAvailable,
+                            shizukuReady = shizukuStatus.serviceBound,
+                            onOpenDir = { viewModel.openDir(it) },
+                            onOpenCategory = { viewModel.openCategory(it) },
+                            onOpenApps = { showAppsSheet = true },
+                            onOpenData = { viewModel.openAndroidData() },
+                            onOpenObb = { viewModel.openAndroidObb() },
+                            onOpenRootDir = { viewModel.openRootDir() },
+                            onNoDisk = { viewModel.showToast("No external disk found") },
+                            onOpenSend = { onNavigateToSend(emptyList()) },
+                            onOpenReceive = onNavigateToReceive
+                        )
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            val cat = st.categoryMode
+                            if (cat != null) {
+                                CategoryHeaderPill(
+                                    category = cat,
+                                    count = st.entries.size,
+                                    onRefresh = { viewModel.openCategory(cat) },
+                                    onClose = { viewModel.showHome() }
+                                )
                             }
-                        },
-                        onItemLongClick = { f -> actionTargetFile = f },
-                        onCopySelected = { viewModel.copySelected(cut = false) },
-                        onCutSelected = { viewModel.copySelected(cut = true) },
-                        onDeleteSelected = {
-                            deleteConfirmFiles = st.selectedPaths.map { File(it) }
-                        },
-                        onRenameSelected = {
-                            val single = st.selectedPaths.firstOrNull()?.let { File(it) }
-                            if (single != null) {
-                                activePrompt = ActivePrompt(PromptKind.RENAME, "Rename", single.name, single)
+                            val navKey = Triple(st.currentDir.absolutePath, st.categoryMode, st.searchMode)
+                            AnimatedContent(
+                                targetState = navKey,
+                                transitionSpec = {
+                                    val oldDepth = initialState.first.count { it == '/' }
+                                    val newDepth = targetState.first.count { it == '/' }
+                                    val openingDeeper = newDepth > oldDepth ||
+                                        (newDepth == oldDepth && targetState.first.length >= initialState.first.length)
+                                    if (openingDeeper) {
+                                        (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))) togetherWith
+                                            (slideOutHorizontally(tween(200)) { -it / 5 } + fadeOut(tween(150)))
+                                    } else {
+                                        (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(200))) togetherWith
+                                            (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(150)))
+                                    }
+                                },
+                                label = "folder_open_close_transition",
+                                modifier = Modifier.weight(1f)
+                            ) { _ ->
+                                FileBrowserContent(
+                                    entries = st.entries,
+                                    entryMeta = st.entryMeta,
+                                    selectedPaths = st.selectedPaths,
+                                    selectionMode = st.selectionMode,
+                                    gridMode = st.gridMode,
+                                    searchMode = st.searchMode,
+                                    searchBannerText = st.searchBannerText,
+                                    privilegedAccessHint = st.privilegedAccessHint,
+                                    clipboardCount = st.clipboardPaths.size,
+                                    clipboardCut = st.clipboardCut,
+                                    onPaste = {
+                                        ensureNotificationPermission()
+                                        viewModel.doPaste()
+                                    },
+                                    onClearClipboard = { viewModel.clearClipboard() },
+                                    onCloseSearch = { viewModel.exitSearch() },
+                                    onConnectShizuku = { viewModel.requestShizukuAccess() },
+                                    onOpenRootManager = { viewModel.setShowRootManagerDialog(true) },
+                                    onItemClick = { f ->
+                                        if (st.selectionMode) {
+                                            viewModel.toggleSelect(f)
+                                        } else {
+                                            openFile(f)
+                                        }
+                                    },
+                                    onItemLongClick = { f -> actionTargetFile = f },
+                                    onThumbnailClick = { f -> viewModel.toggleSelect(f) },
+                                    onCopySelected = { viewModel.copySelected(cut = false) },
+                                    onCutSelected = { viewModel.copySelected(cut = true) },
+                                    onDeleteSelected = {
+                                        deleteConfirmFiles = st.selectedPaths.map { File(it) }
+                                    },
+                                    onRenameSelected = {
+                                        val single = st.selectedPaths.firstOrNull()?.let { File(it) }
+                                        if (single != null) {
+                                            activePrompt = ActivePrompt(PromptKind.RENAME, "Rename", single.name, single)
+                                        }
+                                    },
+                                    onShareSelected = {
+                                        shareFiles(st.selectedPaths.map { File(it) })
+                                    },
+                                    onInfoSelected = {
+                                        val single = st.selectedPaths.firstOrNull()?.let { File(it) }
+                                        if (single != null) propertiesFile = single
+                                    },
+                                    onZipSelected = {
+                                        val items = st.selectedPaths.map { File(it) }
+                                        if (items.isNotEmpty()) {
+                                            val baseName = if (items.size == 1) {
+                                                val first = items[0]
+                                                val isDir = st.entryMeta[first.absolutePath]?.isDirectory ?: first.isDirectory
+                                                val nm = first.name
+                                                val dot = nm.lastIndexOf('.')
+                                                if (dot > 0 && !isDir) nm.substring(0, dot) else nm
+                                            } else "archive"
+                                            activePrompt = ActivePrompt(PromptKind.ZIP, "Archive name (.zip or .7z)", "$baseName.zip")
+                                        }
+                                    },
+                                    onUnzipSelected = {
+                                        val single = st.selectedPaths.firstOrNull()?.let { File(it) }
+                                        if (single != null && FileUtils.isSupportedArchive(single)) {
+                                            val base = FileUtils.archiveBaseName(single.name)
+                                            activePrompt = ActivePrompt(PromptKind.UNZIP, "Where to extract (folder name)", base, single)
+                                        }
+                                    },
+                                    onSelectAll = { viewModel.selectAll() },
+                                    onExitSelection = { viewModel.exitSelection() }
+                                )
                             }
-                        },
-                        onShareSelected = {
-                            shareFiles(st.selectedPaths.map { File(it) })
-                        },
-                        onInfoSelected = {
-                            val single = st.selectedPaths.firstOrNull()?.let { File(it) }
-                            if (single != null) propertiesFile = single
-                        },
-                        onZipSelected = {
-                            val items = st.selectedPaths.map { File(it) }
-                            if (items.isNotEmpty()) {
-                                val baseName = if (items.size == 1) {
-                                    val first = items[0]
-                                    val isDir = st.entryMeta[first.absolutePath]?.isDirectory ?: first.isDirectory
-                                    val nm = first.name
-                                    val dot = nm.lastIndexOf('.')
-                                    if (dot > 0 && !isDir) nm.substring(0, dot) else nm
-                                } else "archive"
-                                activePrompt = ActivePrompt(PromptKind.ZIP, "Archive name (.zip or .7z)", "$baseName.zip")
-                            }
-                        },
-                        onUnzipSelected = {
-                            val single = st.selectedPaths.firstOrNull()?.let { File(it) }
-                            if (single != null && FileUtils.isSupportedArchive(single)) {
-                                val base = FileUtils.archiveBaseName(single.name)
-                                activePrompt = ActivePrompt(PromptKind.UNZIP, "Where to extract (folder name)", base, single)
-                            }
-                        },
-                        onSelectAll = { viewModel.selectAll() },
-                        onExitSelection = { viewModel.exitSelection() }
-                    )
+                        }
+                    }
                 }
             }
         }
     }
-}
-}
 
     // ---------- Bottom Sheets & Dialogs ----------
 

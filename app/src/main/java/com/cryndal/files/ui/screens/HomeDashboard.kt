@@ -423,15 +423,19 @@ private fun CompactShortcutCard(
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(iconBg.copy(alpha = 0.14f)),
+                .size(40.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(iconBg, iconBg.copy(alpha = 0.78f))
+                    )
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = title,
-                tint = iconBg,
+                tint = Color.White,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -488,11 +492,11 @@ private fun CategoryTile(
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .size(46.dp)
+                .clip(RoundedCornerShape(15.dp))
                 .background(
                     Brush.linearGradient(
-                        listOf(iconBg.copy(alpha = 0.22f), iconBg.copy(alpha = 0.08f))
+                        listOf(iconBg, iconBg.copy(alpha = 0.76f))
                     )
                 ),
             contentAlignment = Alignment.Center
@@ -500,7 +504,7 @@ private fun CategoryTile(
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = title,
-                tint = iconBg,
+                tint = Color.White,
                 modifier = Modifier.size(22.dp)
             )
         }

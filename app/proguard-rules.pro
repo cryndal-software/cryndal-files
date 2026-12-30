@@ -32,7 +32,7 @@
 -dontwarn rikka.shizuku.**
 
 # Media3 & NextLib FFmpeg software decoders (JNI loaded reflectively)
--keep class androidx.media3.** { *; }
 -keep class io.github.anilbeesetti.nextlib.** { *; }
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
 -dontwarn androidx.media3.**
 -dontwarn io.github.anilbeesetti.nextlib.**

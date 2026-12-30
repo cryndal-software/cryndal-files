@@ -384,3 +384,82 @@ fun IconRepeat(repeatOne: Boolean = false, tint: Color = Color.White, size: Dp =
         }
     }
 }
+
+@Composable
+fun IconShareOutline(tint: Color = Color.White, size: Dp = 22.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(tint, Offset(w * 0.30f, h * 0.48f), Offset(w * 0.68f, h * 0.25f), strokeWidth = w * 0.08f)
+        drawLine(tint, Offset(w * 0.30f, h * 0.52f), Offset(w * 0.68f, h * 0.75f), strokeWidth = w * 0.08f)
+        drawCircle(tint, radius = w * 0.12f, center = Offset(w * 0.24f, h * 0.50f), style = stroke)
+        drawCircle(tint, radius = w * 0.12f, center = Offset(w * 0.74f, h * 0.22f), style = stroke)
+        drawCircle(tint, radius = w * 0.12f, center = Offset(w * 0.74f, h * 0.78f), style = stroke)
+    }
+}
+
+@Composable
+fun IconEditTune(tint: Color = Color.White, size: Dp = 22.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.08f
+        drawLine(tint, Offset(w * 0.14f, h * 0.28f), Offset(w * 0.86f, h * 0.28f), sw, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.14f, h * 0.72f), Offset(w * 0.86f, h * 0.72f), sw, StrokeCap.Round)
+        drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.34f, h * 0.28f))
+        drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.68f, h * 0.50f))
+        drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.42f, h * 0.72f))
+    }
+}
+
+@Composable
+fun IconInfoCircle(tint: Color = Color.White, size: Dp = 22.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.085f, cap = StrokeCap.Round)
+        drawCircle(tint, radius = w * 0.38f, center = Offset(w * 0.5f, h * 0.5f), style = stroke)
+        drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.5f, h * 0.33f))
+        drawLine(tint, Offset(w * 0.5f, h * 0.46f), Offset(w * 0.5f, h * 0.70f), w * 0.09f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun IconTrashOutline(tint: Color = Color.White, size: Dp = 22.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(tint, Offset(w * 0.18f, h * 0.26f), Offset(w * 0.82f, h * 0.26f), w * 0.085f, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.38f, h * 0.16f), Offset(w * 0.62f, h * 0.16f), w * 0.085f, StrokeCap.Round)
+        drawRoundRect(
+            tint, Offset(w * 0.26f, h * 0.26f), Size(w * 0.48f, h * 0.58f),
+            CornerRadius(w * 0.08f, w * 0.08f), style = stroke
+        )
+        drawLine(tint, Offset(w * 0.42f, h * 0.42f), Offset(w * 0.42f, h * 0.70f), w * 0.075f, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.58f, h * 0.42f), Offset(w * 0.58f, h * 0.70f), w * 0.075f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun IconRotateArrow(tint: Color = Color.White, size: Dp = 22.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawArc(
+            tint, startAngle = -45f, sweepAngle = 280f, useCenter = false,
+            topLeft = Offset(w * 0.18f, h * 0.18f), size = Size(w * 0.64f, h * 0.64f),
+            style = stroke
+        )
+        val arrow = Path().apply {
+            moveTo(w * 0.84f, h * 0.16f)
+            lineTo(w * 0.84f, h * 0.38f)
+            lineTo(w * 0.62f, h * 0.38f)
+        }
+        drawPath(arrow, tint, style = stroke)
+    }
+}
+

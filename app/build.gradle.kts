@@ -19,6 +19,10 @@ android {
         targetSdk = 36
         versionCode = 200
         versionName = "2.0"
+        resourceConfigurations += listOf("en")
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+        }
     }
 
     signingConfigs {
@@ -65,6 +69,10 @@ android {
             excludes += "/META-INF/LICENSE*"
             excludes += "/META-INF/NOTICE*"
             excludes += "/META-INF/*.kotlin_module"
+            excludes += "/META-INF/*.version"
+            excludes += "/META-INF/INDEX.LIST"
+            excludes += "DebugProbesKt.bin"
+            excludes += "**/*.kotlin_builtins"
         }
     }
 }
@@ -92,7 +100,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
-    implementation(libs.androidx.media3.session)
+    // implementation(libs.androidx.media3.session)
     implementation(libs.nextlib.media3ext)
     // debugImplementation(libs.androidx.ui.tooling)
 

@@ -7,6 +7,11 @@
  */
 package com.cryndal.files.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -78,6 +83,7 @@ fun FileBrowserContent(
     onOpenRootManager: () -> Unit,
     onItemClick: (File) -> Unit,
     onItemLongClick: (File) -> Unit,
+    onThumbnailClick: (File) -> Unit,
     onCopySelected: () -> Unit,
     onCutSelected: () -> Unit,
     onDeleteSelected: () -> Unit,
@@ -256,18 +262,52 @@ fun FileBrowserContent(
                                 .padding(9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (isDir) {
-                                Image(
-                                    painter = painterResource(R.drawable.ic_folder),
-                                    contentDescription = file.name,
-                                    modifier = Modifier.size(52.dp)
-                                )
-                            } else {
-                                FileThumbnail(
-                                    file = file,
-                                    size = if (isMedia) 64.dp else 52.dp,
-                                    reqPx = 160
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onThumbnailClick(file) }
+                                    .testTag("grid_thumb_${file.name}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDir) {
+                                    Image(
+                                        painter = painterResource(R.drawable.ic_folder),
+                                        contentDescription = file.name,
+                                        modifier = Modifier.size(52.dp)
+                                    )
+                                } else {
+                                    FileThumbnail(
+                                        file = file,
+                                        size = if (isMedia) 60.dp else 52.dp,
+                                        reqPx = 160
+                                    )
+                                }
+                                if (isSel || selectionMode) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSel) c.teal else c.bg.copy(alpha = 0.72f))
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = if (isSel) Color.White else c.textSecondary,
+                                                shape = CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSel) {
+                                            Image(
+                                                painter = painterResource(R.drawable.ic_check_w),
+                                                contentDescription = "Selected",
+                                                colorFilter = ColorFilter.tint(Color.White),
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -324,20 +364,53 @@ fun FileBrowserContent(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isDir) {
-                                Image(
-                                    painter = painterResource(R.drawable.ic_folder),
-                                    contentDescription = file.name,
-                                    modifier = Modifier.size(42.dp)
-                                )
-                            } else {
-                                FileThumbnail(
-                                    file = file,
-                                    size = if (isMedia) 48.dp else 42.dp,
-                                    reqPx = 128
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onThumbnailClick(file) }
+                                    .testTag("list_thumb_${file.name}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDir) {
+                                    Image(
+                                        painter = painterResource(R.drawable.ic_folder),
+                                        contentDescription = file.name,
+                                        modifier = Modifier.size(42.dp)
+                                    )
+                                } else {
+                                    FileThumbnail(
+                                        file = file,
+                                        size = if (isMedia) 46.dp else 42.dp,
+                                        reqPx = 128
+                                    )
+                                }
+                                if (isSel || selectionMode) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSel) c.teal else c.bg.copy(alpha = 0.78f))
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = if (isSel) Color.White else c.textSecondary,
+                                                shape = CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSel) {
+                                            Image(
+                                                painter = painterResource(R.drawable.ic_check_w),
+                                                contentDescription = "Selected",
+                                                colorFilter = ColorFilter.tint(Color.White),
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = file.name,
@@ -413,7 +486,11 @@ fun FileBrowserContent(
             }
         }
 
-        if (selectionMode) {
+        AnimatedVisibility(
+            visible = selectionMode,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
+        ) {
             val count = selectedPaths.size
             val singleFile = if (count == 1) entries.firstOrNull { it.absolutePath in selectedPaths } else null
             val singleDir = singleFile?.let { entryMeta[it.absolutePath]?.isDirectory ?: it.isDirectory } == true

@@ -9,5 +9,6 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFF" android:pathData="M12,3 l9,8 h-3 v9 h-5 v-6 h-2 v6 h-5 v-9 h-3 z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M11.3,3.3 C11.7,2.95 12.3,2.95 12.7,3.3 L20.6,10.2 C21.0,10.55 20.75,11.2 20.2,11.2 L19,11.2 L19,19.2 C19,20.2 18.2,21 17.2,21 L14.5,21 C14.1,21 13.8,20.7 13.8,20.3 L13.8,15.5 C13.8,14.95 13.35,14.5 12.8,14.5 L11.2,14.5 C10.65,14.5 10.2,14.95 10.2,15.5 L10.2,20.3 C10.2,20.7 9.9,21 9.5,21 L6.8,21 C5.8,21 5,20.2 5,19.2 L5,11.2 L3.8,11.2 C3.25,11.2 3.0,10.55 3.4,10.2 Z" />
 </vector>

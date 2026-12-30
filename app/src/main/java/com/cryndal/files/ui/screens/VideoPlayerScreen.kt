@@ -35,10 +35,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -120,12 +120,16 @@ import com.cryndal.files.ui.theme.JetBrainsMonoFamily
 import com.cryndal.files.ui.theme.SpaceGroteskFamily
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private enum class AspectPreset(val label: String, val resizeMode: Int) {
     FIT("FIT", AspectRatioFrameLayout.RESIZE_MODE_FIT),
@@ -210,12 +214,21 @@ fun VideoPlayerScreen(
             activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.55f
         )
     }
+    val maxMusicVol = remember(audioManager) {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+    var systemVolumePercent by remember {
+        mutableIntStateOf(
+            ((audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxMusicVol) * 100f)
+                .roundToInt().coerceIn(0, 100)
+        )
+    }
     var audioBoostPercent by remember { mutableIntStateOf(100) }
+    var showInlineVolumeBar by remember { mutableStateOf(false) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
     var gestureHudType by remember { mutableStateOf("") } // "bright", "vol", "seek"
     var gestureHudProgress by remember { mutableFloatStateOf(0f) }
-    var seekDragStartMs by remember { mutableLongStateOf(0L) }
-    var seekDragDeltaMs by remember { mutableLongStateOf(0L) }
+    var gestureHudNonce by remember { mutableIntStateOf(0) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var zoomOffsetX by remember { mutableFloatStateOf(0f) }
     var zoomOffsetY by remember { mutableFloatStateOf(0f) }
@@ -283,6 +296,20 @@ fun VideoPlayerScreen(
                     le.enabled = true
                 }
             }
+        }
+    }
+
+    fun applyTotalVolumePercent(totalPercent: Int) {
+        val clamped = totalPercent.coerceIn(0, 200)
+        if (clamped <= 100) {
+            val step = ((clamped / 100f) * maxMusicVol).roundToInt().coerceIn(0, maxMusicVol)
+            runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0) }
+            systemVolumePercent = clamped
+            applyBoost(100)
+        } else {
+            runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusicVol, 0) }
+            systemVolumePercent = 100
+            applyBoost(clamped)
         }
     }
 
@@ -476,10 +503,10 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto-hide gesture HUD
-    LaunchedEffect(gestureHudText) {
-        if (gestureHudText != null) {
-            delay(950L)
+    // Auto-hide gesture HUD cleanly even on continuous updates
+    LaunchedEffect(gestureHudNonce) {
+        if (gestureHudNonce > 0) {
+            delay(1050L)
             gestureHudText = null
         }
     }
@@ -590,126 +617,179 @@ fun VideoPlayerScreen(
                 }
         )
 
-        // Gesture layer (Tap, Double-tap, Vertical Brightness/Volume, Horizontal Seek, Pinch Zoom)
+        // Unified Gesture layer (Tap, Double-Tap Seek, Brightness/Volume Vertical Sliders, Horizontal Seek, Pinch Zoom)
+        var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+        var lastTapPosX by remember { mutableFloatStateOf(0f) }
+        var cumulativeSeekDir by remember { mutableIntStateOf(0) }
+        var cumulativeSeekMs by remember { mutableLongStateOf(0L) }
+        var pendingSingleTap by remember { mutableStateOf<Job?>(null) }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(locked) {
-                    detectTapGestures(
-                        onTap = {
-                            lastInteraction = System.currentTimeMillis()
-                            controlsVisible = !controlsVisible
-                        },
-                        onDoubleTap = { offset ->
-                            if (locked) return@detectTapGestures
-                            val w = containerSize.width.coerceAtLeast(1)
-                            when {
-                                offset.x < w * 0.34f -> {
-                                    exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                    gestureHudType = "seek"
-                                    gestureHudText = "↺ -10s"
-                                    gestureHudProgress = (exoPlayer.currentPosition.toFloat() / durationMs.coerceAtLeast(1L))
+                .pointerInput(locked, durationMs, maxMusicVol) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    val doubleTapWindow = viewConfiguration.doubleTapTimeoutMillis.coerceAtLeast(300L)
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startX = down.position.x
+                        var maxPointers = 1
+                        var dragMode = 0 // 0=none, 1=seek, 2=brightness, 3=volume, 4=pinch/pan
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var seekStartMs = exoPlayer.currentPosition
+                        var seekDeltaMs = 0L
+                        var brightAcc = brightness
+                        val curVolStep = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        var volAcc = if (audioBoostPercent > 100) {
+                            1f + (audioBoostPercent - 100) / 100f
+                        } else {
+                            (curVolStep.toFloat() / maxMusicVol).coerceIn(0f, 1f)
+                        }
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val active = event.changes.filter { it.pressed }
+                            if (active.isEmpty()) break
+
+                            if (active.size >= 2) {
+                                maxPointers = maxOf(maxPointers, active.size)
+                                dragMode = 4
+                                if (!locked) {
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    val next = (zoomScale * zoom).coerceIn(1f, 4f)
+                                    zoomScale = next
+                                    if (next <= 1.02f) {
+                                        zoomOffsetX = 0f
+                                        zoomOffsetY = 0f
+                                    } else {
+                                        zoomOffsetX += pan.x
+                                        zoomOffsetY += pan.y
+                                    }
+                                    event.changes.forEach { it.consume() }
                                 }
-                                offset.x > w * 0.66f -> {
-                                    exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs))
-                                    gestureHudType = "seek"
-                                    gestureHudText = "↻ +10s"
-                                    gestureHudProgress = (exoPlayer.currentPosition.toFloat() / durationMs.coerceAtLeast(1L))
+                            } else if (maxPointers == 1) {
+                                val ch = active[0]
+                                val diff = ch.position - ch.previousPosition
+                                totalDx += diff.x
+                                totalDy += diff.y
+
+                                if (!locked && dragMode == 0) {
+                                    if (zoomScale > 1.05f && hypot(totalDx, totalDy) > touchSlop) {
+                                        dragMode = 4
+                                    } else if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
+                                        dragMode = 1
+                                        seekStartMs = exoPlayer.currentPosition
+                                        seekDeltaMs = 0L
+                                    } else if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) {
+                                        val w = containerSize.width.coerceAtLeast(1).toFloat()
+                                        dragMode = if (startX < w * 0.5f) 2 else 3
+                                    }
                                 }
-                                else -> {
-                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                                    controlsVisible = true
-                                    lastInteraction = System.currentTimeMillis()
+
+                                when (dragMode) {
+                                    1 -> if (durationMs > 0L) {
+                                        ch.consume()
+                                        val w = containerSize.width.coerceAtLeast(1).toFloat()
+                                        seekDeltaMs += (diff.x / w * 90_000L).toLong()
+                                        val preview = (seekStartMs + seekDeltaMs).coerceIn(0L, durationMs)
+                                        val sign = if (seekDeltaMs >= 0) "+" else "-"
+                                        gestureHudType = "seek"
+                                        gestureHudProgress = preview.toFloat() / durationMs
+                                        gestureHudText = "${formatTimeMs(preview)}  ($sign${formatTimeMs(abs(seekDeltaMs))})"
+                                        gestureHudNonce++
+                                    }
+                                    2 -> {
+                                        ch.consume()
+                                        val h = containerSize.height.coerceAtLeast(1).toFloat()
+                                        brightAcc = (brightAcc - diff.y / h * 1.4f).coerceIn(0.05f, 1f)
+                                        brightness = brightAcc
+                                        activity?.window?.attributes = activity?.window?.attributes?.apply {
+                                            screenBrightness = brightAcc
+                                        }
+                                        gestureHudType = "bright"
+                                        gestureHudProgress = brightAcc
+                                        gestureHudText = "Brightness ${(brightAcc * 100).roundToInt()}%"
+                                        gestureHudNonce++
+                                    }
+                                    3 -> {
+                                        ch.consume()
+                                        val h = containerSize.height.coerceAtLeast(1).toFloat()
+                                        volAcc = (volAcc - diff.y / h * 1.5f).coerceIn(0f, 2f)
+                                        val totalPct = (volAcc * 100f).roundToInt().coerceIn(0, 200)
+                                        applyTotalVolumePercent(totalPct)
+                                        gestureHudType = "vol"
+                                        gestureHudProgress = (volAcc / 2f).coerceIn(0f, 1f)
+                                        gestureHudText = if (totalPct > 100) "Boost $totalPct%" else "Volume $totalPct%"
+                                        gestureHudNonce++
+                                    }
+                                    4 -> {
+                                        ch.consume()
+                                        zoomOffsetX += diff.x
+                                        zoomOffsetY += diff.y
+                                    }
                                 }
                             }
                         }
-                    )
+
+                        // Gesture finished: commit seek or classify tap / double-tap
+                        if (dragMode == 1 && abs(seekDeltaMs) > 350L && durationMs > 0L) {
+                            exoPlayer.seekTo((seekStartMs + seekDeltaMs).coerceIn(0L, durationMs))
+                        } else if (dragMode == 0 && maxPointers == 1 && hypot(totalDx, totalDy) <= touchSlop) {
+                            val now = System.currentTimeMillis()
+                            val w = containerSize.width.coerceAtLeast(1).toFloat()
+                            val isSecondTap = (now - lastTapTimeMs) <= doubleTapWindow &&
+                                abs(down.position.x - lastTapPosX) < w * 0.4f
+
+                            if (isSecondTap && !locked) {
+                                pendingSingleTap?.cancel()
+                                lastTapTimeMs = now
+                                lastTapPosX = down.position.x
+                                when {
+                                    down.position.x < w * 0.35f -> {
+                                        cumulativeSeekMs = if (cumulativeSeekDir == -1) cumulativeSeekMs - 10_000L else -10_000L
+                                        cumulativeSeekDir = -1
+                                        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                        exoPlayer.seekTo(target)
+                                        gestureHudType = "seek"
+                                        gestureHudText = "↺ ${cumulativeSeekMs / 1000L}s"
+                                        gestureHudProgress = target.toFloat() / durationMs.coerceAtLeast(1L)
+                                        gestureHudNonce++
+                                    }
+                                    down.position.x > w * 0.65f -> {
+                                        cumulativeSeekMs = if (cumulativeSeekDir == 1) cumulativeSeekMs + 10_000L else 10_000L
+                                        cumulativeSeekDir = 1
+                                        val cap = durationMs.coerceAtLeast(exoPlayer.currentPosition + 10_000L)
+                                        val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(cap)
+                                        exoPlayer.seekTo(target)
+                                        gestureHudType = "seek"
+                                        gestureHudText = "↻ +${cumulativeSeekMs / 1000L}s"
+                                        gestureHudProgress = target.toFloat() / durationMs.coerceAtLeast(1L)
+                                        gestureHudNonce++
+                                    }
+                                    else -> {
+                                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                        controlsVisible = true
+                                        lastInteraction = System.currentTimeMillis()
+                                    }
+                                }
+                            } else {
+                                lastTapTimeMs = now
+                                lastTapPosX = down.position.x
+                                cumulativeSeekDir = 0
+                                cumulativeSeekMs = 0L
+                                pendingSingleTap?.cancel()
+                                pendingSingleTap = scope.launch {
+                                    delay(if (locked) 40L else 240L)
+                                    lastInteraction = System.currentTimeMillis()
+                                    controlsVisible = !controlsVisible
+                                }
+                            }
+                        }
+                    }
                 }
-                .then(
-                    if (!locked) {
-                        Modifier
-                            .pointerInput(Unit) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    if (zoom != 1f || zoomScale > 1.01f) {
-                                        val next = (zoomScale * zoom).coerceIn(1f, 4f)
-                                        zoomScale = next
-                                        if (next <= 1.02f) {
-                                            zoomOffsetX = 0f
-                                            zoomOffsetY = 0f
-                                        } else {
-                                            zoomOffsetX += pan.x
-                                            zoomOffsetY += pan.y
-                                        }
-                                    }
-                                }
-                            }
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures { change, dragAmount ->
-                                    if (zoomScale > 1.05f) return@detectVerticalDragGestures
-                                    val h = containerSize.height.coerceAtLeast(1).toFloat()
-                                    val w = containerSize.width.coerceAtLeast(1).toFloat()
-                                    val delta = -dragAmount / h * 1.4f
-                                    if (change.position.x < w / 2f) {
-                                        val next = (brightness + delta).coerceIn(0.05f, 1f)
-                                        brightness = next
-                                        activity?.window?.attributes = activity?.window?.attributes?.apply {
-                                            screenBrightness = next
-                                        }
-                                        gestureHudType = "bright"
-                                        gestureHudProgress = next
-                                        gestureHudText = "Brightness ${(next * 100).toInt()}%"
-                                    } else {
-                                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol
-                                        val combined = (if (audioBoostPercent > 100) 1f + (audioBoostPercent - 100) / 100f else curVol)
-                                        val next = (combined + delta).coerceIn(0f, 2f)
-                                        if (next <= 1f) {
-                                            audioManager.setStreamVolume(
-                                                AudioManager.STREAM_MUSIC,
-                                                (next * maxVol).toInt().coerceIn(0, maxVol),
-                                                0
-                                            )
-                                            applyBoost(100)
-                                        } else {
-                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0)
-                                            applyBoost((100 + (next - 1f) * 100).toInt())
-                                        }
-                                        gestureHudType = "vol"
-                                        gestureHudProgress = (next / 2f).coerceIn(0f, 1f)
-                                        gestureHudText = "Volume ${(next * 100).toInt()}%"
-                                    }
-                                }
-                            }
-                            .pointerInput(durationMs) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        if (zoomScale <= 1.05f) {
-                                            seekDragStartMs = exoPlayer.currentPosition
-                                            seekDragDeltaMs = 0L
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        if (zoomScale <= 1.05f && kotlin.math.abs(seekDragDeltaMs) > 600L) {
-                                            val target = (seekDragStartMs + seekDragDeltaMs).coerceIn(0L, durationMs.coerceAtLeast(0L))
-                                            exoPlayer.seekTo(target)
-                                        }
-                                        seekDragDeltaMs = 0L
-                                    },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        if (zoomScale <= 1.05f && durationMs > 0L) {
-                                            val w = containerSize.width.coerceAtLeast(1).toFloat()
-                                            seekDragDeltaMs += (dragAmount / w * 90_000L).toLong()
-                                            val preview = (seekDragStartMs + seekDragDeltaMs).coerceIn(0L, durationMs)
-                                            val sign = if (seekDragDeltaMs >= 0) "+" else "-"
-                                            gestureHudType = "seek"
-                                            gestureHudProgress = preview.toFloat() / durationMs
-                                            gestureHudText = "${formatTimeMs(preview)}  ($sign${formatTimeMs(kotlin.math.abs(seekDragDeltaMs))})"
-                                        }
-                                    }
-                                )
-                            }
-                    } else Modifier
-                )
         )
 
         // Buffering Spinner
@@ -746,33 +826,59 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Gesture HUD Pill
+        // Gesture HUD Pill with live bar indicator
         AnimatedVisibility(
             visible = gestureHudText != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xCC0A1118))
-                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .background(Color(0xD80A1118))
+                    .border(1.dp, accent.copy(alpha = 0.48f), RoundedCornerShape(18.dp))
                     .padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                when (gestureHudType) {
-                    "bright" -> IconBrightness(tint = Color(0xFFFFD166), size = 22.dp)
-                    "vol" -> IconVolume(level = gestureHudProgress * 2f, tint = accent, size = 22.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when (gestureHudType) {
+                        "bright" -> IconBrightness(tint = Color(0xFFFFD166), size = 22.dp)
+                        "vol" -> IconVolume(level = gestureHudProgress * 2f, tint = accent, size = 22.dp)
+                    }
+                    Text(
+                        text = gestureHudText.orEmpty(),
+                        fontFamily = SpaceGroteskFamily,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
                 }
-                Text(
-                    text = gestureHudText.orEmpty(),
-                    fontFamily = SpaceGroteskFamily,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
+                if (gestureHudType == "vol" || gestureHudType == "bright") {
+                    Box(
+                        modifier = Modifier
+                            .width(150.dp)
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.2f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(gestureHudProgress.coerceIn(0f, 1f))
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (gestureHudType == "bright") Color(0xFFFFD166)
+                                    else if (gestureHudProgress > 0.5f) Color(0xFFFFA53B)
+                                    else accent
+                                )
+                        )
+                    }
+                }
             }
         }
 
@@ -895,11 +1001,53 @@ fun VideoPlayerScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    // Quick Volume Slider Row (expanded on VOL tap)
+                    val combinedVolPercent = if (audioBoostPercent > 100) audioBoostPercent else systemVolumePercent
+                    AnimatedVisibility(visible = showInlineVolumeBar) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xAA0C1520))
+                                .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconVolume(level = combinedVolPercent / 100f, tint = accent, size = 20.dp)
+                            Slider(
+                                value = combinedVolPercent.toFloat(),
+                                onValueChange = {
+                                    lastInteraction = System.currentTimeMillis()
+                                    applyTotalVolumePercent(it.roundToInt())
+                                },
+                                valueRange = 0f..200f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = if (combinedVolPercent > 100) Color(0xFFFFA53B) else accent,
+                                    activeTrackColor = if (combinedVolPercent > 100) Color(0xFFFFA53B) else accent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "$combinedVolPercent%",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (combinedVolPercent > 100) Color(0xFFFFA53B) else Color.White
+                            )
+                        }
+                    }
+
                     // Quick feature chip strip
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        PlayerPillChip("VOL $combinedVolPercent%", accent, showInlineVolumeBar) {
+                            lastInteraction = System.currentTimeMillis()
+                            showInlineVolumeBar = !showInlineVolumeBar
+                        }
                         PlayerPillChip("AUDIO", accent, false) { showAudioSheet = true }
                         PlayerPillChip("SUB", accent, externalSubtitleUri != null) { showSubtitleSheet = true }
                         PlayerPillChip("${if (playbackSpeed % 1f == 0f) playbackSpeed.toInt() else playbackSpeed}x", accent, playbackSpeed != 1f) { showSettingsSheet = true }
@@ -1042,6 +1190,7 @@ fun VideoPlayerScreen(
         VideoAudioSubtitleSheet(
             tracks = tracks,
             trackType = C.TRACK_TYPE_AUDIO,
+            volumePercent = systemVolumePercent,
             audioBoostPercent = audioBoostPercent,
             subtitleSizeSp = subtitleSizeSp,
             onSelectTrack = { group, idx ->
@@ -1057,6 +1206,9 @@ fun VideoPlayerScreen(
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                     .build()
             },
+            onVolumeChange = { pct ->
+                applyTotalVolumePercent(pct.coerceIn(0, 100))
+            },
             onAudioBoostChange = { applyBoost(it) },
             onSubtitleSizeChange = { subtitleSizeSp = it },
             onPickExternalSubtitle = { subtitlePicker.launch(arrayOf("*/*")) },
@@ -1068,6 +1220,7 @@ fun VideoPlayerScreen(
         VideoAudioSubtitleSheet(
             tracks = tracks,
             trackType = C.TRACK_TYPE_TEXT,
+            volumePercent = systemVolumePercent,
             audioBoostPercent = audioBoostPercent,
             subtitleSizeSp = subtitleSizeSp,
             onSelectTrack = { group, idx ->
@@ -1083,6 +1236,7 @@ fun VideoPlayerScreen(
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     .build()
             },
+            onVolumeChange = { pct -> applyTotalVolumePercent(pct.coerceIn(0, 100)) },
             onAudioBoostChange = { applyBoost(it) },
             onSubtitleSizeChange = { subtitleSizeSp = it },
             onPickExternalSubtitle = { subtitlePicker.launch(arrayOf("*/*")) },

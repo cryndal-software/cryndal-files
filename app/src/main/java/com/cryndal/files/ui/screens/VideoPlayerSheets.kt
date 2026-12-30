@@ -77,10 +77,12 @@ data class MediaInfoSummary(
 fun VideoAudioSubtitleSheet(
     tracks: Tracks,
     trackType: Int,
+    volumePercent: Int,
     audioBoostPercent: Int,
     subtitleSizeSp: Float,
     onSelectTrack: (Tracks.Group, Int) -> Unit,
     onDisableTrack: () -> Unit,
+    onVolumeChange: (Int) -> Unit,
     onAudioBoostChange: (Int) -> Unit,
     onSubtitleSizeChange: (Float) -> Unit,
     onPickExternalSubtitle: () -> Unit,
@@ -105,7 +107,7 @@ fun VideoAudioSubtitleSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = if (isAudio) "Audio Tracks & Boost" else "Subtitles",
+                text = if (isAudio) "Audio Tracks & Volume" else "Subtitles",
                 fontFamily = SpaceGroteskFamily,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -165,6 +167,22 @@ fun VideoAudioSubtitleSheet(
 
             if (isAudio) {
                 Text(
+                    text = "Media Volume: $volumePercent%",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+                Slider(
+                    value = volumePercent.toFloat(),
+                    onValueChange = { onVolumeChange(it.toInt()) },
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                    )
+                )
+                Text(
                     text = "Software Audio Boost: $audioBoostPercent%",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -175,8 +193,8 @@ fun VideoAudioSubtitleSheet(
                     onValueChange = { onAudioBoostChange(it.toInt()) },
                     valueRange = 100f..200f,
                     colors = SliderDefaults.colors(
-                        thumbColor = accent,
-                        activeTrackColor = accent,
+                        thumbColor = Color(0xFFFFA53B),
+                        activeTrackColor = Color(0xFFFFA53B),
                         inactiveTrackColor = Color.White.copy(alpha = 0.2f)
                     )
                 )

@@ -8,8 +8,8 @@
 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item
-        android:width="72dp"
-        android:height="72dp"
-        android:drawable="@drawable/ic_launcher_logo_1798660626836"
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/ic_launcher_logo_crisp"
         android:gravity="center" />
 </layer-list>
