@@ -19,7 +19,7 @@
   <a href="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml"><img src="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml/badge.svg" alt="Build APK"></a>
   <img src="https://img.shields.io/badge/version-3.0.0-00897B?style=flat-square" alt="Version 3.0.0">
   <img src="https://img.shields.io/badge/Android-5.0%2B%20(API%2021--36)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 5.0+ (API 21-36)">
-  <img src="https://img.shields.io/badge/APK-~2.3%20MB-0288D1?style=flat-square" alt="APK ~10.3 MB">
+  <img src="https://img.shields.io/badge/APK-~10.3%20MB-0288D1?style=flat-square" alt="APK ~10.3 MB">
   <img src="https://img.shields.io/badge/Kotlin%20%2B%20Compose-Material%203-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-00897B?style=flat-square" alt="License: MPL-2.0"></a>
 </p>
