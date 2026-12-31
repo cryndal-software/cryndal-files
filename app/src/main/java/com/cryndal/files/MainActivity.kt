@@ -29,6 +29,7 @@ import com.cryndal.files.ui.navigation.AppRoute
 import com.cryndal.files.ui.screens.ApkViewerScreen
 import com.cryndal.files.ui.screens.AudioPlayerScreen
 import com.cryndal.files.ui.screens.HomeAndBrowserScreen
+import com.cryndal.files.ui.screens.ImageGallerySession
 import com.cryndal.files.ui.screens.ImageViewerScreen
 import com.cryndal.files.ui.screens.PickFilesScreen
 import com.cryndal.files.ui.screens.ReceiveScreen
@@ -83,12 +84,22 @@ class MainActivity : ComponentActivity() {
                         ExternalOpenKind.AUDIO -> navController.navigate(AppRoute.AudioPlayer(req.pathOrUri, req.displayName)) {
                             launchSingleTop = true
                         }
-                        ExternalOpenKind.IMAGE -> navController.navigate(AppRoute.ImageViewer(req.pathOrUri, req.displayName)) {
-                            launchSingleTop = true
+                        ExternalOpenKind.IMAGE -> {
+                            ImageGallerySession.clear()
+                            navController.navigate(AppRoute.ImageViewer(req.pathOrUri, req.displayName)) {
+                                launchSingleTop = true
+                            }
                         }
                         ExternalOpenKind.ARCHIVE -> navController.navigate(AppRoute.ZipViewer(req.pathOrUri, req.displayName)) {
                             launchSingleTop = true
                         }
+                        ExternalOpenKind.APK -> navController.navigate(AppRoute.ApkViewer(req.pathOrUri, req.displayName)) {
+                            launchSingleTop = true
+                        }
+                        ExternalOpenKind.CODE_EDITOR, ExternalOpenKind.TEXT_EDITOR ->
+                            navController.navigate(AppRoute.TextViewer(req.pathOrUri, req.displayName, edit = true)) {
+                                launchSingleTop = true
+                            }
                     }
                 }
 

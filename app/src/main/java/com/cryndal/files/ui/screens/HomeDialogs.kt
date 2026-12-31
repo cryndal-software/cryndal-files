@@ -657,52 +657,19 @@ fun ApkQuickSheet(
     var iconBmp by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(file.absolutePath) {
-        val parsed = withContext(Dispatchers.IO) {
-            try {
-                val actual = PrivilegedFs.materializeForRead(file.absolutePath, ctx.cacheDir)
-                val pm = ctx.packageManager
-                val info = pm.getPackageArchiveInfo(actual.absolutePath, PackageManager.GET_META_DATA)
-                if (info != null) {
-                    val appInfo = info.applicationInfo
-                    var lbl = file.name
-                    var bmp: Bitmap? = null
-                    if (appInfo != null) {
-                        appInfo.sourceDir = actual.absolutePath
-                        appInfo.publicSourceDir = actual.absolutePath
-                        lbl = appInfo.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: file.name
-                        val drw = appInfo.loadIcon(pm)
-                        if (drw != null) {
-                            bmp = if (drw is BitmapDrawable && drw.bitmap != null) drw.bitmap else {
-                                val b = Bitmap.createBitmap(
-                                    drw.intrinsicWidth.coerceAtLeast(128),
-                                    drw.intrinsicHeight.coerceAtLeast(128),
-                                    Bitmap.Config.ARGB_8888
-                                )
-                                val canvas = Canvas(b)
-                                drw.setBounds(0, 0, canvas.width, canvas.height)
-                                drw.draw(canvas)
-                                b
-                            }
-                        }
-                    }
-                    Triple(
-                        lbl,
-                        info.packageName ?: "unknown",
-                        "v${info.versionName ?: "?"} (${PackageInfoCompat.getLongVersionCode(info)}) • ${FileUtils.formatSize(file.length())}"
-                    ) to bmp
-                } else null
-            } catch (_: Throwable) {
-                null
-            }
+        val meta = withContext(Dispatchers.IO) {
+            val actual = PrivilegedFs.materializeForRead(file.absolutePath, ctx.cacheDir)
+            com.cryndal.files.data.DeviceApkScanner.loadQuickMeta(ctx, actual)
         }
-        if (parsed != null) {
-            appName = parsed.first.first
-            pkgName = parsed.first.second
-            versionText = parsed.first.third
-            iconBmp = parsed.second
-        } else {
-            pkgName = "Android Package"
+        appName = meta.appLabel
+        pkgName = meta.packageName
+        versionText = buildString {
+            append(meta.versionText)
+            if (meta.splitCount > 1) append(" • ${meta.splitCount} splits")
+            append(" • ")
+            append(FileUtils.formatSize(file.length()))
         }
+        iconBmp = meta.icon
     }
 
     ModalBottomSheet(
@@ -748,6 +715,13 @@ fun ApkQuickSheet(
                 }
             }
 
+            val installButtonLabel = when {
+                com.cryndal.files.data.RootHelper.isRootActive() -> "Install (Root)"
+                com.cryndal.files.shizuku.ShizukuManager.isReady() -> "Install (Shizuku)"
+                FileUtils.isSplitBundleName(file.name) -> "Install Split APK"
+                else -> "Install APK"
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -762,7 +736,7 @@ fun ApkQuickSheet(
                         .testTag("apk_sheet_install"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Install APK", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(installButtonLabel, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
                 Box(
                     modifier = Modifier

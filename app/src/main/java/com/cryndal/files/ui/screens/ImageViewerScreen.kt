@@ -185,6 +185,25 @@ private enum class CanvasBgMode(val label: String) {
     BLACK("Dark"), SLATE("Slate"), WHITE("Light"), CHECKER("Grid")
 }
 
+object ImageGallerySession {
+    @Volatile
+    private var sessionPaths: List<String> = emptyList()
+
+    fun setGallery(paths: List<String>) {
+        sessionPaths = paths.distinct()
+    }
+
+    fun clear() {
+        sessionPaths = emptyList()
+    }
+
+    fun resolveFor(path: String): List<String>? {
+        val current = sessionPaths
+        if (current.isEmpty()) return null
+        return if (path in current) current else null
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RichImageViewerScreen(
@@ -198,7 +217,10 @@ fun RichImageViewerScreen(
 
     val gallery = remember(path) {
         val list = mutableStateListOf<String>()
-        if (path.startsWith("content://")) {
+        val sessionList = ImageGallerySession.resolveFor(path)
+        if (!sessionList.isNullOrEmpty()) {
+            list.addAll(sessionList)
+        } else if (path.startsWith("content://")) {
             list.add(path)
         } else {
             val target = File(path)
@@ -206,6 +228,7 @@ fun RichImageViewerScreen(
                 ?.filter { it.isFile && FileUtils.isImage(it) }
                 ?.sortedBy { it.name.lowercase(Locale.US) }
                 ?.map { it.absolutePath }
+                ?.distinct()
             if (!siblings.isNullOrEmpty()) {
                 if (path !in siblings) list.add(path)
                 list.addAll(siblings)

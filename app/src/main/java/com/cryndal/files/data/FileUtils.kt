@@ -37,10 +37,11 @@ object FileUtils {
         "alac", "wma", "ac3", "eac3", "dts", "ape", "aiff", "aif", "mka", "wv", "tta"
     )
     private val archiveExts = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz2", "txz", "jar")
-    private val apkExts = setOf("apk", "xapk", "apks", "aab")
+    private val apkExts = setOf("apk", "xapk", "apks", "apkm", "aab")
+    private val installableApkExts = setOf("apk", "xapk", "apks", "apkm")
     private val textExts = setOf(
         "txt", "md", "markdown", "log", "csv", "tsv", "rtf", "epub", "ini", "properties",
-        "text", "readme", "license", "changelog"
+        "text", "readme", "license", "changelog", "srt", "vtt", "lrc", "ass", "ssa"
     )
     private val codeExts = setOf(
         "java", "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "pyw", "c", "cpp", "cc", "cxx",
@@ -49,12 +50,14 @@ object FileUtils {
         "sql", "yml", "yaml", "toml", "conf", "cfg", "env", "gradle", "pro", "proguard", "mk",
         "cmake", "vue", "svelte", "astro", "css", "scss", "sass", "less", "json", "jsonc",
         "json5", "xml", "xsl", "xsd", "svg", "html", "htm", "xhtml", "graphql", "gql", "proto",
+        "textproto", "prototxt", "pbtxt", "smali", "aidl", "sf", "mf", "diff", "patch", "pom",
         "asm", "s", "ini", "properties"
     )
     private val codeFileNames = setOf(
         "makefile", "dockerfile", "readme", "license", "notice", "changelog",
         ".gitignore", ".gitattributes", ".env", ".editorconfig", "gradlew",
-        "cmakelists.txt", "proguard-rules.pro", "build.gradle", "settings.gradle"
+        "cmakelists.txt", "proguard-rules.pro", "build.gradle", "settings.gradle",
+        "manifest.mf", "cert.sf"
     )
     private val docExts = setOf("txt", "doc", "docx", "md", "csv", "log", "rtf", "xls", "xlsx", "ppt", "pptx", "epub")
 
@@ -112,9 +115,13 @@ object FileUtils {
         return isCodeExt(e) || isTextExt(e) || lower in codeFileNames
     }
 
-    fun isApk(file: File): Boolean = !file.isDirectory && ext(file) == "apk"
+    fun isApk(file: File): Boolean = !file.isDirectory && isApkName(file.name)
 
-    fun isApkName(name: String): Boolean = ext(name) == "apk"
+    fun isApkName(name: String): Boolean = ext(name) in installableApkExts
+
+    fun isSplitBundleName(name: String): Boolean = ext(name) in setOf("apks", "xapk", "apkm")
+
+    fun isInspectablePackageName(name: String): Boolean = ext(name) in apkExts
 
     fun isZip(file: File): Boolean = !file.isDirectory && ext(file) == "zip"
 
@@ -126,6 +133,11 @@ object FileUtils {
             return true
         }
         return ext(lower) in archiveExts
+    }
+
+    fun isZipContainerName(name: String): Boolean {
+        val e = ext(name)
+        return e == "zip" || e == "jar" || e in apkExts
     }
 
     fun archiveBaseName(name: String): String {
@@ -142,6 +154,7 @@ object FileUtils {
         if (file.isDirectory) return "resource/folder"
         val e = ext(file)
         if (e == "apk") return "application/vnd.android.package-archive"
+        if (e in setOf("apks", "xapk", "apkm")) return "application/octet-stream"
         if (e == "zip") return "application/zip"
         if (e == "7z") return "application/x-7z-compressed"
         if (e == "rar") return "application/vnd.rar"

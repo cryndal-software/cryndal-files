@@ -4,12 +4,13 @@
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
-*/
+ */
 package com.cryndal.files.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Environment
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -20,10 +21,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +33,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -52,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,7 +69,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -80,12 +82,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cryndal.files.R
+import com.cryndal.files.data.ArchiveHelper
+import com.cryndal.files.data.AxmlDecoder
+import com.cryndal.files.data.BinaryHexCodec
+import com.cryndal.files.data.CodeEditorTargetSession
 import com.cryndal.files.data.FileUtils
 import com.cryndal.files.data.PrivilegedFs
 import com.cryndal.files.data.RootHelper
 import com.cryndal.files.ui.components.PillButton
 import com.cryndal.files.ui.theme.LocalCryndalColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -96,222 +103,27 @@ import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.util.Locale
 
-private enum class CodeLang(val label: String) {
-    KOTLIN("Kotlin"),
-    JAVA("Java"),
-    PYTHON("Python"),
-    JS_TS("JS / TS"),
-    C_CPP("C / C++"),
-    RUST("Rust"),
-    GO("Go"),
-    DART("Dart"),
-    XML_HTML("XML / HTML"),
-    JSON("JSON"),
-    CSS("CSS"),
-    SQL("SQL"),
-    SHELL("Shell"),
-    YAML("YAML / TOML"),
-    MARKDOWN("Markdown"),
-    PLAIN("Text")
-}
+private const val EDIT_CHUNK_LINES = 200
+private const val DIRECT_EDIT_MAX_LINES = 260
+private const val DIRECT_EDIT_MAX_CHARS = 20_000
+private const val HEX_PAGE_BYTES = 4096
 
-private fun detectLanguage(fileName: String): CodeLang {
-    val ext = FileUtils.ext(fileName)
-    val lower = fileName.lowercase(Locale.US)
-    return when (ext) {
-        "kt", "kts" -> CodeLang.KOTLIN
-        "java", "groovy", "gradle", "scala" -> CodeLang.JAVA
-        "py", "pyw" -> CodeLang.PYTHON
-        "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte" -> CodeLang.JS_TS
-        "c", "cpp", "cc", "cxx", "h", "hpp", "hh", "cs" -> CodeLang.C_CPP
-        "rs" -> CodeLang.RUST
-        "go" -> CodeLang.GO
-        "dart" -> CodeLang.DART
-        "xml", "xsl", "xsd", "svg", "html", "htm", "xhtml" -> CodeLang.XML_HTML
-        "json", "jsonc", "json5" -> CodeLang.JSON
-        "css", "scss", "sass", "less" -> CodeLang.CSS
-        "sql" -> CodeLang.SQL
-        "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1" -> CodeLang.SHELL
-        "yml", "yaml", "toml", "ini", "conf", "cfg", "properties", "env" -> CodeLang.YAML
-        "md", "markdown" -> CodeLang.MARKDOWN
-        else -> when {
-            lower == "dockerfile" || lower == "makefile" || lower == "gradlew" -> CodeLang.SHELL
-            lower.endsWith("gradle") -> CodeLang.JAVA
-            else -> CodeLang.PLAIN
-        }
-    }
-}
-
-private data class SyntaxPalette(
-    val keyword: Color,
-    val string: Color,
-    val comment: Color,
-    val number: Color,
-    val tagOrKey: Color,
-    val annotation: Color,
-    val matchBg: Color,
-    val activeMatchBg: Color
+private data class GlobalFindHit(
+    val lineIndex: Int,
+    val startOffsetInDoc: Int
 )
 
-private val cKeywords = setOf(
-    "fun", "val", "var", "class", "interface", "object", "enum", "sealed", "data", "open",
-    "abstract", "override", "private", "public", "protected", "internal", "companion",
-    "package", "import", "return", "if", "else", "when", "for", "while", "do", "try", "catch",
-    "finally", "throw", "throws", "void", "int", "long", "double", "float", "boolean", "bool",
-    "char", "byte", "short", "const", "final", "static", "struct", "typedef", "switch", "case",
-    "default", "break", "continue", "new", "this", "super", "null", "true", "false", "nil",
-    "suspend", "inline", "lateinit", "by", "in", "is", "as", "out", "reified", "typealias",
-    "function", "let", "async", "await", "export", "from", "extends", "implements", "fn", "pub",
-    "mut", "use", "mod", "impl", "match", "def", "elif", "except", "pass", "lambda", "with",
-    "yield", "self", "None", "True", "False", "SELECT", "FROM", "WHERE", "INSERT", "INTO",
-    "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "DROP", "ALTER", "JOIN", "ON",
-    "GROUP", "ORDER", "BY", "LIMIT", "AS", "AND", "OR", "NOT", "NULL", "select", "from",
-    "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "drop"
+private data class EditorLoadOutcome(
+    val error: String? = null,
+    val docLines: List<String> = emptyList(),
+    val fullText: String = "",
+    val fileSize: Long = 0L,
+    val isAxmlDecoded: Boolean = false,
+    val isHexMode: Boolean = false,
+    val hexPageText: String = "",
+    val hexRawSliceLen: Int = 0,
+    val resolvedLocalPath: String = ""
 )
-
-private fun highlightCode(
-    text: String,
-    lang: CodeLang,
-    palette: SyntaxPalette,
-    findQuery: String,
-    activeMatchIndex: Int
-): AnnotatedString {
-    if (text.length > 220_000) {
-        return AnnotatedString(text)
-    }
-    val builder = AnnotatedString.Builder(text)
-    val len = text.length
-    val hashCommentLang = lang == CodeLang.PYTHON || lang == CodeLang.SHELL || lang == CodeLang.YAML
-    val slashCommentLang = lang != CodeLang.MARKDOWN && lang != CodeLang.PLAIN
-
-    var i = 0
-    while (i < len) {
-        val ch = text[i]
-
-        // XML / HTML comments <!-- ... -->
-        if (lang == CodeLang.XML_HTML && ch == '<' && i + 3 < len && text.startsWith("<!--", i)) {
-            val end = text.indexOf("-->", i + 4).let { if (it < 0) len else it + 3 }
-            builder.addStyle(SpanStyle(color = palette.comment), i, end)
-            i = end
-            continue
-        }
-
-        // Line comments // or # or --
-        if ((slashCommentLang && ch == '/' && i + 1 < len && text[i + 1] == '/') ||
-            (hashCommentLang && ch == '#') ||
-            (lang == CodeLang.SQL && ch == '-' && i + 1 < len && text[i + 1] == '-')
-        ) {
-            val nl = text.indexOf('\n', i)
-            val end = if (nl < 0) len else nl
-            builder.addStyle(SpanStyle(color = palette.comment), i, end)
-            i = end
-            continue
-        }
-
-        // Block comments /* ... */
-        if (slashCommentLang && ch == '/' && i + 1 < len && text[i + 1] == '*') {
-            val end = text.indexOf("*/", i + 2).let { if (it < 0) len else it + 2 }
-            builder.addStyle(SpanStyle(color = palette.comment), i, end)
-            i = end
-            continue
-        }
-
-        // Strings "..." or '...' or `...`
-        if (ch == '"' || ch == '\'' || ch == '`') {
-            val quote = ch
-            var j = i + 1
-            while (j < len) {
-                val c2 = text[j]
-                if (c2 == '\\') {
-                    j += 2
-                    continue
-                }
-                if (c2 == quote) {
-                    j++
-                    break
-                }
-                if (c2 == '\n' && quote != '`') break
-                j++
-            }
-            val styleColor = if (lang == CodeLang.JSON && j < len) {
-                var k = j
-                while (k < len && (text[k] == ' ' || text[k] == '\t')) k++
-                if (k < len && text[k] == ':') palette.tagOrKey else palette.string
-            } else {
-                palette.string
-            }
-            builder.addStyle(SpanStyle(color = styleColor), i, j.coerceAtMost(len))
-            i = j
-            continue
-        }
-
-        // Annotations @Something
-        if (ch == '@' && i + 1 < len && (text[i + 1].isLetter() || text[i + 1] == '_')) {
-            var j = i + 1
-            while (j < len && (text[j].isLetterOrDigit() || text[j] == '_')) j++
-            builder.addStyle(SpanStyle(color = palette.annotation), i, j)
-            i = j
-            continue
-        }
-
-        // XML / HTML tag name <tag or </tag
-        if (lang == CodeLang.XML_HTML && ch == '<') {
-            var j = i + 1
-            if (j < len && text[j] == '/') j++
-            val startTag = j
-            while (j < len && (text[j].isLetterOrDigit() || text[j] == ':' || text[j] == '-' || text[j] == '_')) j++
-            if (j > startTag) {
-                builder.addStyle(SpanStyle(color = palette.tagOrKey, fontWeight = FontWeight.SemiBold), startTag, j)
-            }
-            i = j
-            continue
-        }
-
-        // Numbers
-        if (ch.isDigit() && (i == 0 || (!text[i - 1].isLetterOrDigit() && text[i - 1] != '_'))) {
-            var j = i + 1
-            while (j < len && (text[j].isLetterOrDigit() || text[j] == '.' || text[j] == '_')) j++
-            builder.addStyle(SpanStyle(color = palette.number), i, j)
-            i = j
-            continue
-        }
-
-        // Identifiers / Keywords
-        if (ch.isLetter() || ch == '_') {
-            var j = i + 1
-            while (j < len && (text[j].isLetterOrDigit() || text[j] == '_')) j++
-            val word = text.substring(i, j)
-            if (word in cKeywords && lang != CodeLang.PLAIN && lang != CodeLang.MARKDOWN) {
-                builder.addStyle(
-                    SpanStyle(color = palette.keyword, fontWeight = FontWeight.SemiBold),
-                    i,
-                    j
-                )
-            }
-            i = j
-            continue
-        }
-
-        i++
-    }
-
-    // Highlight search matches
-    if (findQuery.isNotEmpty()) {
-        var idx = 0
-        var matchOrdinal = 0
-        while (idx < len) {
-            val found = text.indexOf(findQuery, idx, ignoreCase = true)
-            if (found < 0) break
-            val end = found + findQuery.length
-            val bg = if (matchOrdinal == activeMatchIndex) palette.activeMatchBg else palette.matchBg
-            builder.addStyle(SpanStyle(background = bg, color = Color.Black), found, end)
-            matchOrdinal++
-            idx = found + findQuery.length.coerceAtLeast(1)
-        }
-    }
-
-    return builder.toAnnotatedString()
-}
 
 @Composable
 fun CodeEditorScreen(
@@ -323,6 +135,8 @@ fun CodeEditorScreen(
     val c = LocalCryndalColors.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val targetInfo = remember(path) { CodeEditorTargetSession.get(path) }
 
     val syntaxPalette = remember(c.isDark) {
         if (c.isDark) {
@@ -350,15 +164,32 @@ fun CodeEditorScreen(
         }
     }
 
-    val lang = remember(name) { detectLanguage(name) }
+    val detectedLang = remember(name) { detectLanguage(name) }
 
     var loaded by remember { mutableStateOf(false) }
+    var loadStatus by remember { mutableStateOf("Reading file...") }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var isBinaryWarning by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    var resolvedLocalPath by remember { mutableStateOf(path) }
+    var fileSizeBytes by remember { mutableLongStateOf(0L) }
+    var isAxmlDecoded by remember { mutableStateOf(false) }
+    var hexMode by remember { mutableStateOf(false) }
+    var hexPageIndex by remember { mutableIntStateOf(0) }
+    var hexOriginalSliceLen by remember { mutableIntStateOf(0) }
+
     var editMode by remember { mutableStateOf(initialEdit) }
     var wordWrap by remember { mutableStateOf(false) }
     var fontSizeSp by remember { mutableIntStateOf(14) }
-    var savedContent by remember { mutableStateOf("") }
+
+    // Full document representation (lines for fast LazyColumn view + chunked editing)
+    var docLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var savedFullText by remember { mutableStateOf("") }
+
+    // Chunked edit window state
+    var chunkStartLine by remember { mutableIntStateOf(0) }
+    var chunkEndLineExclusive by remember { mutableIntStateOf(0) }
+    var savedChunkText by remember { mutableStateOf("") }
     var fieldValue by remember { mutableStateOf(TextFieldValue("")) }
 
     val undoStack = remember { mutableStateListOf<String>() }
@@ -370,74 +201,241 @@ fun CodeEditorScreen(
     var activeMatchIndex by remember { mutableIntStateOf(0) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
 
-    val isDirty by remember {
-        derivedStateOf { loaded && loadError == null && fieldValue.text != savedContent }
+    val totalLines = docLines.size.coerceAtLeast(1)
+    val isChunkedTextMode = !hexMode && (docLines.size > DIRECT_EDIT_MAX_LINES || savedFullText.length > DIRECT_EDIT_MAX_CHARS)
+    val totalChunks = remember(docLines.size, isChunkedTextMode) {
+        if (!isChunkedTextMode) 1 else ((docLines.size + EDIT_CHUNK_LINES - 1) / EDIT_CHUNK_LINES).coerceAtLeast(1)
+    }
+    val currentChunkIndex = remember(chunkStartLine, isChunkedTextMode) {
+        if (!isChunkedTextMode) 0 else (chunkStartLine / EDIT_CHUNK_LINES).coerceAtLeast(0)
+    }
+    val hexTotalPages = remember(fileSizeBytes) {
+        ((fileSizeBytes + HEX_PAGE_BYTES - 1) / HEX_PAGE_BYTES).toInt().coerceAtLeast(1)
     }
 
-    val matchOffsets by remember(fieldValue.text, findQuery) {
+    val isDirty by remember {
         derivedStateOf {
-            if (findQuery.isEmpty()) emptyList()
-            else buildList {
-                var idx = 0
-                val src = fieldValue.text
-                while (idx < src.length) {
-                    val found = src.indexOf(findQuery, idx, ignoreCase = true)
-                    if (found < 0) break
-                    add(found)
-                    idx = found + findQuery.length.coerceAtLeast(1)
-                }
-            }
+            loaded && loadError == null && (
+                fieldValue.text != savedChunkText ||
+                    (!hexMode && docLines.joinToString("\n") != savedFullText)
+                )
         }
     }
 
-    val lineCount by remember(fieldValue.text) {
-        derivedStateOf {
-            if (fieldValue.text.isEmpty()) 1 else fieldValue.text.count { it == '\n' } + 1
+    val viewListState = rememberLazyListState()
+
+    fun loadChunkWindow(lines: List<String>, startLineIdx: Int) {
+        val safeStart = startLineIdx.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+        val useWhole = lines.size <= DIRECT_EDIT_MAX_LINES &&
+            lines.sumOf { it.length + 1 } <= DIRECT_EDIT_MAX_CHARS
+        val s = if (useWhole) 0 else (safeStart / EDIT_CHUNK_LINES) * EDIT_CHUNK_LINES
+        val e = if (useWhole) lines.size else (s + EDIT_CHUNK_LINES).coerceAtMost(lines.size)
+        val txt = if (s < e) lines.subList(s, e).joinToString("\n") else ""
+        chunkStartLine = s
+        chunkEndLineExclusive = e
+        savedChunkText = txt
+        fieldValue = TextFieldValue(txt)
+        undoStack.clear()
+        redoStack.clear()
+    }
+
+    fun commitActiveChunkIntoDoc(): List<String> {
+        if (hexMode) return docLines
+        val editedLines = fieldValue.text.split('\n')
+        val updated = ArrayList<String>(docLines.size - (chunkEndLineExclusive - chunkStartLine) + editedLines.size)
+        if (chunkStartLine > 0) updated.addAll(docLines.subList(0, chunkStartLine))
+        updated.addAll(editedLines)
+        if (chunkEndLineExclusive < docLines.size) updated.addAll(docLines.subList(chunkEndLineExclusive, docLines.size))
+        docLines = updated
+        chunkEndLineExclusive = chunkStartLine + editedLines.size
+        savedChunkText = fieldValue.text
+        return updated
+    }
+
+    fun switchToTextChunk(targetChunkIdx: Int) {
+        val merged = commitActiveChunkIntoDoc()
+        val safeChunk = targetChunkIdx.coerceIn(0, ((merged.size + EDIT_CHUNK_LINES - 1) / EDIT_CHUNK_LINES - 1).coerceAtLeast(0))
+        loadChunkWindow(merged, safeChunk * EDIT_CHUNK_LINES)
+    }
+
+    fun loadHexPage(targetPage: Int, forceTextAsHex: Boolean = true) {
+        val safePage = targetPage.coerceIn(0, hexTotalPages - 1)
+        scope.launch {
+            loaded = false
+            loadStatus = "Loading Hex page ${safePage + 1}..."
+            val outcome = withContext(Dispatchers.IO) {
+                val f = File(resolvedLocalPath)
+                if (!f.exists()) return@withContext null
+                val offset = safePage.toLong() * HEX_PAGE_BYTES
+                val slice = BinaryHexCodec.readFileSlice(f, offset, HEX_PAGE_BYTES)
+                val formatted = BinaryHexCodec.formatPage(slice, offset)
+                Triple(formatted, slice.size, formatted.split('\n'))
+            }
+            if (outcome != null) {
+                val (formatted, sliceLen, lines) = outcome
+                hexMode = forceTextAsHex
+                hexPageIndex = safePage
+                hexOriginalSliceLen = sliceLen
+                docLines = lines
+                savedFullText = formatted
+                savedChunkText = formatted
+                chunkStartLine = 0
+                chunkEndLineExclusive = lines.size
+                fieldValue = TextFieldValue(formatted)
+                undoStack.clear()
+                redoStack.clear()
+            }
+            loaded = true
+        }
+    }
+
+    fun initialLoad(forceRawHex: Boolean? = null) {
+        scope.launch {
+            loaded = false
+            loadError = null
+            loadStatus = "Reading file..."
+
+            val outcome = withContext(Dispatchers.IO) {
+                val actual = if (path.startsWith("content://")) {
+                    // External content:// URIs are copied cleanly by ExternalIntentRouter or resolved below
+                    val tmpExt = File(ctx.cacheDir, "ext_open_${System.nanoTime()}_${name.replace('/', '_')}")
+                    try {
+                        ctx.contentResolver.openInputStream(android.net.Uri.parse(path))?.use { ins ->
+                            FileOutputStream(tmpExt).use { out -> ins.copyTo(out) }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    tmpExt
+                } else {
+                    PrivilegedFs.materializeForRead(path, ctx.cacheDir)
+                }
+
+                if (!actual.exists() || actual.isDirectory) {
+                    return@withContext EditorLoadOutcome(error = "Could not read file")
+                }
+
+                val size = actual.length()
+                val sample = ByteArray(4096)
+                val readSample = BufferedInputStream(FileInputStream(actual)).use { it.read(sample).coerceAtLeast(0) }
+
+                // 1) Check Android Binary XML (AXML) inside APK / AndroidManifest / res XML
+                val isAxml = forceRawHex != true && size <= 4L * 1024 * 1024 && AxmlDecoder.isBinaryXml(sample.copyOf(readSample))
+                if (isAxml) {
+                    withContext(Dispatchers.Main) { loadStatus = "Decoding Android Binary XML..." }
+                    val rawBytes = actual.readBytes()
+                    val decodedXml = withContext(Dispatchers.Default) { AxmlDecoder.decode(rawBytes) }
+                    if (decodedXml != null) {
+                        val lines = withContext(Dispatchers.Default) { decodedXml.split('\n') }
+                        return@withContext EditorLoadOutcome(
+                            docLines = lines,
+                            fullText = decodedXml,
+                            fileSize = size,
+                            isAxmlDecoded = true,
+                            isHexMode = false,
+                            resolvedLocalPath = actual.absolutePath
+                        )
+                    }
+                }
+
+                // 2) Binary / Hex detection
+                val shouldHex = forceRawHex ?: BinaryHexCodec.looksBinary(sample, readSample)
+                if (shouldHex) {
+                    withContext(Dispatchers.Main) { loadStatus = "Preparing Hex view..." }
+                    val slice = BinaryHexCodec.readFileSlice(actual, 0L, HEX_PAGE_BYTES)
+                    val formatted = withContext(Dispatchers.Default) { BinaryHexCodec.formatPage(slice, 0L) }
+                    val lines = withContext(Dispatchers.Default) { formatted.split('\n') }
+                    return@withContext EditorLoadOutcome(
+                        docLines = lines,
+                        fullText = formatted,
+                        fileSize = size,
+                        isHexMode = true,
+                        hexPageText = formatted,
+                        hexRawSliceLen = slice.size,
+                        resolvedLocalPath = actual.absolutePath
+                    )
+                }
+
+                // 3) Standard UTF-8 Text / Code (up to 25 MB, instant virtualized view + smooth chunks)
+                if (size > 25L * 1024 * 1024) {
+                    // Automatically view huge text files in safe paged Hex/Slice mode
+                    val slice = BinaryHexCodec.readFileSlice(actual, 0L, HEX_PAGE_BYTES)
+                    val formatted = withContext(Dispatchers.Default) { BinaryHexCodec.formatPage(slice, 0L) }
+                    return@withContext EditorLoadOutcome(
+                        docLines = formatted.split('\n'),
+                        fullText = formatted,
+                        fileSize = size,
+                        isHexMode = true,
+                        hexPageText = formatted,
+                        hexRawSliceLen = slice.size,
+                        resolvedLocalPath = actual.absolutePath
+                    )
+                }
+
+                withContext(Dispatchers.Main) { loadStatus = "Indexing lines..." }
+                val text = actual.readText(Charsets.UTF_8)
+                val lines = withContext(Dispatchers.Default) { text.split('\n') }
+                EditorLoadOutcome(
+                    docLines = lines,
+                    fullText = text,
+                    fileSize = size,
+                    isHexMode = false,
+                    resolvedLocalPath = actual.absolutePath
+                )
+            }
+
+            loadError = outcome.error
+            resolvedLocalPath = outcome.resolvedLocalPath.ifEmpty { path }
+            fileSizeBytes = outcome.fileSize
+            isAxmlDecoded = outcome.isAxmlDecoded
+            hexMode = outcome.isHexMode
+            hexPageIndex = 0
+            hexOriginalSliceLen = outcome.hexRawSliceLen
+            docLines = outcome.docLines
+            savedFullText = outcome.fullText
+            if (outcome.isHexMode) {
+                chunkStartLine = 0
+                chunkEndLineExclusive = outcome.docLines.size
+                savedChunkText = outcome.hexPageText
+                fieldValue = TextFieldValue(outcome.hexPageText)
+                undoStack.clear()
+                redoStack.clear()
+            } else {
+                loadChunkWindow(outcome.docLines, 0)
+            }
+            loaded = true
         }
     }
 
     LaunchedEffect(path) {
-        loaded = false
-        loadError = null
-        isBinaryWarning = false
-        val result = withContext(Dispatchers.IO) {
-            val f = File(path)
-            val actual = PrivilegedFs.materializeForRead(path, ctx.cacheDir)
-            if (!actual.exists() || actual.isDirectory) {
-                Triple<String?, String?, Boolean>(null, "Could not read file", false)
-            } else if (actual.length() > 5L * 1024 * 1024) {
-                Triple<String?, String?, Boolean>(
-                    null,
-                    "File too large for editor (${FileUtils.formatSize(actual.length())}). Max 5 MB.",
-                    false
-                )
-            } else {
-                try {
-                    val sample = ByteArray(4096)
-                    val readSample = BufferedInputStream(FileInputStream(actual)).use { it.read(sample) }
-                    var hasNul = false
-                    for (k in 0 until readSample) {
-                        if (sample[k] == 0.toByte()) {
-                            hasNul = true
-                            break
-                        }
-                    }
-                    val text = actual.readText(Charsets.UTF_8)
-                    Triple<String?, String?, Boolean>(text, null, hasNul)
-                } catch (e: Exception) {
-                    Triple<String?, String?, Boolean>(null, "Error reading file: ${e.message ?: f.name}", false)
+        initialLoad(forceRawHex = null)
+    }
+
+    val findMatchLines by remember(docLines, findQuery) {
+        derivedStateOf {
+            if (findQuery.isEmpty()) emptyList()
+            else buildList {
+                for (i in docLines.indices) {
+                    if (docLines[i].contains(findQuery, ignoreCase = true)) add(i)
                 }
             }
         }
-        val (text, err, bin) = result
-        loadError = err
-        isBinaryWarning = bin
-        val safeText = text ?: ""
-        savedContent = safeText
-        fieldValue = TextFieldValue(safeText)
-        undoStack.clear()
-        redoStack.clear()
-        loaded = true
+    }
+
+    fun jumpToFindHit(hitOrdinal: Int) {
+        if (findMatchLines.isEmpty()) return
+        val safeOrd = ((hitOrdinal % findMatchLines.size) + findMatchLines.size) % findMatchLines.size
+        activeMatchIndex = safeOrd
+        val targetLine = findMatchLines[safeOrd]
+        if (editMode) {
+            if (!hexMode && (targetLine < chunkStartLine || targetLine >= chunkEndLineExclusive)) {
+                val targetChunk = targetLine / EDIT_CHUNK_LINES
+                switchToTextChunk(targetChunk)
+            }
+        } else {
+            scope.launch {
+                viewListState.animateScrollToItem(targetLine.coerceAtLeast(0))
+            }
+        }
     }
 
     fun requestExit() {
@@ -452,11 +450,17 @@ fun CodeEditorScreen(
         requestExit()
     }
 
+    var lastHistoryTime by remember { mutableLongStateOf(0L) }
     fun updateTextWithHistory(nextValue: TextFieldValue) {
         if (nextValue.text != fieldValue.text) {
-            if (undoStack.lastOrNull() != fieldValue.text) {
-                undoStack.add(fieldValue.text)
-                if (undoStack.size > 60) undoStack.removeAt(0)
+            val now = System.currentTimeMillis()
+            val lenDiff = kotlin.math.abs(nextValue.text.length - fieldValue.text.length)
+            if (undoStack.isEmpty() || now - lastHistoryTime > 450L || lenDiff > 6) {
+                if (undoStack.lastOrNull() != fieldValue.text) {
+                    undoStack.add(fieldValue.text)
+                    if (undoStack.size > 40) undoStack.removeAt(0)
+                }
+                lastHistoryTime = now
             }
             redoStack.clear()
         }
@@ -478,38 +482,134 @@ fun CodeEditorScreen(
     }
 
     fun saveFile(exitAfter: Boolean = false) {
-        val toWrite = fieldValue.text
-        scope.launch(Dispatchers.IO) {
-            val err = try {
-                val target = File(path)
-                val needsPriv = PrivilegedFs.isAndroidDataOrObb(path) ||
-                    RootHelper.isSystemPath(path) ||
-                    !target.canWrite()
-                if (needsPriv) {
-                    val tmp = File(ctx.cacheDir, "edit_tmp_${System.nanoTime()}")
-                    BufferedWriter(
-                        OutputStreamWriter(FileOutputStream(tmp), Charsets.UTF_8)
-                    ).use { w -> w.write(toWrite) }
-                    val ok = PrivilegedFs.writeBackFromFile(tmp, path)
-                    tmp.delete()
-                    if (!ok) "Permission denied (check R/W mount or Root/Shizuku)" else null
-                } else {
-                    BufferedWriter(
-                        OutputStreamWriter(FileOutputStream(target), Charsets.UTF_8)
-                    ).use { w -> w.write(toWrite) }
-                    null
+        if (isSaving) return
+        isSaving = true
+        val currentHex = hexMode
+        val editedChunk = fieldValue.text
+        val curHexPage = hexPageIndex
+        val curSliceLen = hexOriginalSliceLen
+
+        scope.launch {
+            val saveMsgResult = withContext(Dispatchers.IO) {
+                val tmpOut = File(ctx.cacheDir, "save_tmp_${System.nanoTime()}")
+                try {
+                    if (currentHex) {
+                        val patchedBytes = try {
+                            BinaryHexCodec.parseHexText(editedChunk)
+                        } catch (e: IllegalArgumentException) {
+                            return@withContext Result.failure<String>(e)
+                        }
+                        val srcFile = File(resolvedLocalPath)
+                        if (!srcFile.exists()) {
+                            return@withContext Result.failure<String>(IllegalStateException("Source file missing"))
+                        }
+                        val offset = curHexPage.toLong() * HEX_PAGE_BYTES
+                        BinaryHexCodec.patchByteSliceToFile(srcFile, tmpOut, offset, curSliceLen, patchedBytes)
+                    } else {
+                        val merged = withContext(Dispatchers.Main) { commitActiveChunkIntoDoc() }
+                        val joined = merged.joinToString("\n")
+                        BufferedWriter(OutputStreamWriter(FileOutputStream(tmpOut), Charsets.UTF_8)).use { w ->
+                            w.write(joined)
+                        }
+                    }
+
+                    // 1) Inside ZIP / JAR / APK container -> repack directly into the archive!
+                    val arcPath = targetInfo?.archivePath
+                    val arcEntry = targetInfo?.archiveEntryPath
+                    if (!arcPath.isNullOrBlank() && !arcEntry.isNullOrBlank()) {
+                        ArchiveHelper.replaceEntryInZip(arcPath, arcEntry, tmpOut, ctx.cacheDir)
+                        // Also refresh materialized local copy
+                        val localF = File(resolvedLocalPath)
+                        if (localF.parentFile?.exists() == true) {
+                            FileInputStream(tmpOut).use { ins ->
+                                FileOutputStream(localF).use { out -> ins.copyTo(out) }
+                            }
+                        }
+                        val isApkArchive = FileUtils.ext(arcPath) in setOf("apk", "apks", "xapk", "apkm", "aab")
+                        val msg = if (isApkArchive) {
+                            "Saved inside ${File(arcPath).name} (re-sign APK before installing)"
+                        } else {
+                            "Saved inside ${File(arcPath).name}"
+                        }
+                        return@withContext Result.success(msg)
+                    }
+
+                    // 2) External File Manager URI write-back
+                    val extUri = targetInfo?.sourceUri
+                    val localTarget = File(path)
+                    if (extUri != null && (path.startsWith("content://") || path.startsWith(ctx.cacheDir.absolutePath))) {
+                        val wroteUri = try {
+                            val os = ctx.contentResolver.openOutputStream(extUri, "wt")
+                                ?: ctx.contentResolver.openOutputStream(extUri, "w")
+                            if (os != null) {
+                                os.use { out ->
+                                    FileInputStream(tmpOut).use { ins -> ins.copyTo(out) }
+                                    out.flush()
+                                }
+                                // Keep local cache copy synced
+                                val cacheCopy = File(resolvedLocalPath)
+                                if (cacheCopy.exists()) {
+                                    FileInputStream(tmpOut).use { ins -> FileOutputStream(cacheCopy).use { out -> ins.copyTo(out) } }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (wroteUri) {
+                            return@withContext Result.success("Saved: $name")
+                        }
+                        // Fallback if external provider gave read-only URI: save copy in Download/Cryndal_Edited
+                        val fallbackDir = File(FileUtils.publicDir(Environment.DIRECTORY_DOWNLOADS), "Cryndal_Edited")
+                        fallbackDir.mkdirs()
+                        val copyOut = FileUtils.uniqueFile(File(fallbackDir, name))
+                        FileInputStream(tmpOut).use { ins -> FileOutputStream(copyOut).use { out -> ins.copyTo(out) } }
+                        return@withContext Result.success("Source URI read-only — saved copy to Download/Cryndal_Edited/${copyOut.name}")
+                    }
+
+                    // 3) Direct / Root / Shizuku file on storage
+                    val needsPriv = PrivilegedFs.isAndroidDataOrObb(path) ||
+                        RootHelper.isSystemPath(path) ||
+                        !localTarget.canWrite()
+                    if (needsPriv) {
+                        val ok = PrivilegedFs.writeBackFromFile(tmpOut, path)
+                        if (!ok) {
+                            return@withContext Result.failure<String>(IllegalStateException("Permission denied (check Root/Shizuku)"))
+                        }
+                    } else {
+                        FileInputStream(tmpOut).use { ins ->
+                            FileOutputStream(localTarget).use { out -> ins.copyTo(out) }
+                        }
+                    }
+                    // Also update resolvedLocalPath if different
+                    if (resolvedLocalPath != localTarget.absolutePath) {
+                        val rf = File(resolvedLocalPath)
+                        if (rf.exists()) {
+                            FileInputStream(tmpOut).use { ins -> FileOutputStream(rf).use { out -> ins.copyTo(out) } }
+                        }
+                    }
+                    Result.success("Saved: $name")
+                } catch (e: Throwable) {
+                    Result.failure<String>(e)
+                } finally {
+                    tmpOut.delete()
                 }
-            } catch (e: Exception) {
-                e.message ?: "Write error"
             }
-            withContext(Dispatchers.Main) {
-                if (err == null) {
-                    savedContent = toWrite
-                    Toast.makeText(ctx, "Saved: $name", Toast.LENGTH_SHORT).show()
-                    if (exitAfter) onBack()
+
+            isSaving = false
+            saveMsgResult.onSuccess { msg ->
+                savedChunkText = fieldValue.text
+                if (currentHex) {
+                    fileSizeBytes = File(resolvedLocalPath).let { if (it.exists()) it.length() else fileSizeBytes }
                 } else {
-                    Toast.makeText(ctx, "Save failed: $err", Toast.LENGTH_SHORT).show()
+                    savedFullText = docLines.joinToString("\n")
                 }
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                if (exitAfter) onBack()
+            }.onFailure { err ->
+                Toast.makeText(ctx, "Save failed: ${err.message ?: "Write error"}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -527,31 +627,47 @@ fun CodeEditorScreen(
         updateTextWithHistory(TextFieldValue(updated, TextRange(cursorOffset)))
     }
 
-    val highlightedText = remember(fieldValue.text, lang, syntaxPalette, findQuery, activeMatchIndex) {
-        highlightCode(
-            text = fieldValue.text,
-            lang = lang,
-            palette = syntaxPalette,
-            findQuery = findQuery,
-            activeMatchIndex = activeMatchIndex
-        )
+    val activeLang = if (hexMode) CodeLang.HEX else detectedLang
+
+    // Debounced off-main-thread syntax highlighting for Edit Mode so typing NEVER drops a frame!
+    var highlightedChunk by remember { mutableStateOf(AnnotatedString("")) }
+    LaunchedEffect(fieldValue.text, activeLang, syntaxPalette, findQuery, editMode) {
+        if (!editMode) return@LaunchedEffect
+        val textSnapshot = fieldValue.text
+        if (textSnapshot.length > 48_000) {
+            highlightedChunk = AnnotatedString(textSnapshot)
+            return@LaunchedEffect
+        }
+        delay(85L)
+        val styled = withContext(Dispatchers.Default) {
+            highlightCode(
+                text = textSnapshot,
+                lang = activeLang,
+                palette = syntaxPalette,
+                findQuery = findQuery
+            )
+        }
+        highlightedChunk = styled
     }
 
-    val visualTransformation = remember(highlightedText) {
-        VisualTransformation {
-            TransformedText(highlightedText, OffsetMapping.Identity)
+    val visualTransformation = remember(highlightedChunk, fieldValue.text) {
+        VisualTransformation { input ->
+            val annotated = if (highlightedChunk.text == input.text) {
+                highlightedChunk
+            } else {
+                AnnotatedString(input.text)
+            }
+            TransformedText(annotated, OffsetMapping.Identity)
         }
     }
 
-    val vScroll = rememberScrollState()
-    val hScroll = rememberScrollState()
-
-    val lineNumbersText by remember(lineCount) {
+    val gutterNumbers by remember(fieldValue.text, chunkStartLine) {
         derivedStateOf {
-            buildString {
-                for (n in 1..lineCount) {
-                    append(n)
-                    if (n < lineCount) append('\n')
+            val count = if (fieldValue.text.isEmpty()) 1 else fieldValue.text.count { it == '\n' } + 1
+            buildString(count * 5) {
+                for (i in 0 until count) {
+                    append(chunkStartLine + i + 1)
+                    if (i < count - 1) append('\n')
                 }
             }
         }
@@ -586,18 +702,28 @@ fun CodeEditorScreen(
                     Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                         Text(
                             text = if (isDirty) "* $name" else name,
-                            fontSize = 17.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = c.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val fileSz = remember(path, savedContent) {
-                            val f = File(path)
-                            if (f.exists()) FileUtils.formatSize(f.length()) else "?"
+                        val modePrefix = when {
+                            hexMode -> "Hex Editor"
+                            isAxmlDecoded -> "Decoded AXML"
+                            targetInfo?.forceTextModeLabel != null -> targetInfo.forceTextModeLabel
+                            else -> activeLang.label
+                        }
+                        val subInfo = buildString {
+                            append(modePrefix)
+                            append(" • ")
+                            append(if (hexMode) "Page ${hexPageIndex + 1}/$hexTotalPages" else "$totalLines lines")
+                            if (fileSizeBytes > 0L) append(" • ${FileUtils.formatSize(fileSizeBytes)}")
+                            targetInfo?.archivePath?.let { append(" • In ${File(it).name}") }
+                            if (isDirty) append(" • Unsaved")
                         }
                         Text(
-                            text = "${lang.label}  •  $lineCount lines  •  $fileSz" + if (isDirty) "  •  Unsaved" else "",
+                            text = subInfo,
                             fontSize = 11.sp,
                             color = if (isDirty) c.orange else c.textSecondary,
                             maxLines = 1,
@@ -611,7 +737,14 @@ fun CodeEditorScreen(
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (editMode) c.blue.copy(alpha = 0.16f) else c.card)
                             .border(1.dp, if (editMode) c.blue else c.divider, RoundedCornerShape(16.dp))
-                            .clickable { editMode = !editMode }
+                            .clickable(enabled = loaded && loadError == null) {
+                                if (editMode) {
+                                    commitActiveChunkIntoDoc()
+                                } else {
+                                    highlightedChunk = AnnotatedString(fieldValue.text)
+                                }
+                                editMode = !editMode
+                            }
                             .padding(horizontal = 10.dp, vertical = 7.dp)
                             .testTag("editor_mode_toggle")
                     ) {
@@ -627,8 +760,8 @@ fun CodeEditorScreen(
 
                     if (editMode) {
                         PillButton(
-                            label = "Save",
-                            color = if (isDirty) c.teal else c.grayBlue,
+                            label = if (isSaving) "Saving..." else "Save",
+                            color = if (isDirty && !isSaving) c.teal else c.grayBlue,
                             onClick = { saveFile(exitAfter = false) },
                             modifier = Modifier.testTag("text_save_button")
                         )
@@ -637,8 +770,9 @@ fun CodeEditorScreen(
                             label = "Copy",
                             color = c.teal,
                             onClick = {
+                                val textToCopy = if (hexMode) fieldValue.text else docLines.take(5000).joinToString("\n")
                                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText(name, fieldValue.text))
+                                cm?.setPrimaryClip(ClipData.newPlainText(name, textToCopy))
                                 Toast.makeText(ctx, "Copied to clipboard", Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.testTag("text_copy_button")
@@ -660,6 +794,13 @@ fun CodeEditorScreen(
                         active = showFindBar,
                         onClick = { showFindBar = !showFindBar },
                         testTag = "editor_find_toggle"
+                    )
+                    EditorChip(
+                        label = if (hexMode) "Switch: Text" else "Switch: Hex",
+                        active = hexMode,
+                        enabled = loaded && !isDirty,
+                        onClick = { initialLoad(forceRawHex = !hexMode) },
+                        testTag = "editor_hex_toggle"
                     )
                     if (editMode) {
                         EditorChip(
@@ -700,6 +841,59 @@ fun CodeEditorScreen(
                     )
                 }
 
+                // Paging bar for Huge Text Chunks or Binary Hex Pages
+                if (loaded && loadError == null && (hexMode && hexTotalPages > 1 || editMode && isChunkedTextMode)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.card)
+                            .border(1.dp, c.divider, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        if (hexMode) {
+                            val startOff = hexPageIndex.toLong() * HEX_PAGE_BYTES
+                            val endOff = (startOff + hexOriginalSliceLen - 1).coerceAtLeast(startOff)
+                            EditorChip(
+                                label = "◀ Prev",
+                                enabled = hexPageIndex > 0 && !isDirty,
+                                onClick = { loadHexPage(hexPageIndex - 1) }
+                            )
+                            Text(
+                                text = String.format(Locale.US, "Page %d/%d  (0x%X–0x%X)", hexPageIndex + 1, hexTotalPages, startOff, endOff),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = c.textSecondary
+                            )
+                            EditorChip(
+                                label = "Next ▶",
+                                enabled = hexPageIndex < hexTotalPages - 1 && !isDirty,
+                                onClick = { loadHexPage(hexPageIndex + 1) }
+                            )
+                        } else {
+                            EditorChip(
+                                label = "◀ Prev $EDIT_CHUNK_LINES",
+                                enabled = currentChunkIndex > 0,
+                                onClick = { switchToTextChunk(currentChunkIndex - 1) }
+                            )
+                            Text(
+                                text = "Lines ${chunkStartLine + 1}–$chunkEndLineExclusive of $totalLines",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.teal
+                            )
+                            EditorChip(
+                                label = "Next $EDIT_CHUNK_LINES ▶",
+                                enabled = currentChunkIndex < totalChunks - 1,
+                                onClick = { switchToTextChunk(currentChunkIndex + 1) }
+                            )
+                        }
+                    }
+                }
+
                 // Collapsible Find & Replace bar
                 AnimatedVisibility(visible = showFindBar) {
                     Column(
@@ -727,7 +921,7 @@ fun CodeEditorScreen(
                                 modifier = Modifier.weight(1f).testTag("editor_find_input")
                             )
                             Text(
-                                text = if (matchOffsets.isEmpty()) "0/0" else "${(activeMatchIndex % matchOffsets.size) + 1}/${matchOffsets.size}",
+                                text = if (findMatchLines.isEmpty()) "0/0" else "${(activeMatchIndex % findMatchLines.size) + 1}/${findMatchLines.size}",
                                 fontSize = 12.sp,
                                 color = c.textSecondary,
                                 modifier = Modifier.widthIn(min = 38.dp),
@@ -735,21 +929,13 @@ fun CodeEditorScreen(
                             )
                             EditorChip(
                                 label = "▲",
-                                enabled = matchOffsets.isNotEmpty(),
-                                onClick = {
-                                    if (matchOffsets.isNotEmpty()) {
-                                        activeMatchIndex = (activeMatchIndex - 1 + matchOffsets.size) % matchOffsets.size
-                                    }
-                                }
+                                enabled = findMatchLines.isNotEmpty(),
+                                onClick = { jumpToFindHit(activeMatchIndex - 1) }
                             )
                             EditorChip(
                                 label = "▼",
-                                enabled = matchOffsets.isNotEmpty(),
-                                onClick = {
-                                    if (matchOffsets.isNotEmpty()) {
-                                        activeMatchIndex = (activeMatchIndex + 1) % matchOffsets.size
-                                    }
-                                }
+                                enabled = findMatchLines.isNotEmpty(),
+                                onClick = { jumpToFindHit(activeMatchIndex + 1) }
                             )
                         }
                         if (editMode) {
@@ -760,33 +946,29 @@ fun CodeEditorScreen(
                                 OutlinedTextField(
                                     value = replaceQuery,
                                     onValueChange = { replaceQuery = it },
-                                    placeholder = { Text("Replace with...", fontSize = 12.sp) },
+                                    placeholder = { Text("Replace in section...", fontSize = 12.sp) },
                                     singleLine = true,
                                     textStyle = TextStyle(fontSize = 13.sp, color = c.textPrimary),
                                     modifier = Modifier.weight(1f).testTag("editor_replace_input")
                                 )
                                 EditorChip(
                                     label = "Replace",
-                                    enabled = matchOffsets.isNotEmpty() && findQuery.isNotEmpty(),
+                                    enabled = findQuery.isNotEmpty() && fieldValue.text.contains(findQuery, ignoreCase = true),
                                     onClick = {
-                                        if (matchOffsets.isNotEmpty()) {
-                                            val idx = matchOffsets[activeMatchIndex.coerceIn(0, matchOffsets.lastIndex)]
-                                            val updated = fieldValue.text.replaceRange(
-                                                idx,
-                                                idx + findQuery.length,
-                                                replaceQuery
-                                            )
+                                        val idx = fieldValue.text.indexOf(findQuery, ignoreCase = true)
+                                        if (idx >= 0) {
+                                            val updated = fieldValue.text.replaceRange(idx, idx + findQuery.length, replaceQuery)
                                             updateTextWithHistory(TextFieldValue(updated, TextRange(idx + replaceQuery.length)))
                                         }
                                     }
                                 )
                                 EditorChip(
                                     label = "All",
-                                    enabled = matchOffsets.isNotEmpty() && findQuery.isNotEmpty(),
+                                    enabled = findQuery.isNotEmpty() && fieldValue.text.contains(findQuery, ignoreCase = true),
                                     onClick = {
                                         val updated = fieldValue.text.replace(findQuery, replaceQuery, ignoreCase = true)
                                         updateTextWithHistory(TextFieldValue(updated))
-                                        Toast.makeText(ctx, "Replaced ${matchOffsets.size} matches", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(ctx, "Replaced matches in current section", Toast.LENGTH_SHORT).show()
                                     }
                                 )
                             }
@@ -808,19 +990,23 @@ fun CodeEditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val snippets = listOf(
-                        "Tab" to "    ",
-                        "{ }" to "{}",
-                        "( )" to "()",
-                        "[ ]" to "[]",
-                        "< >" to "<>",
-                        "\" \"" to "\"\"",
-                        ";" to ";",
-                        "=" to " = ",
-                        ":" to ": ",
-                        "//" to "// ",
-                        "#" to "# "
-                    )
+                    val snippets = if (hexMode) {
+                        listOf("00 " to "00 ", "FF " to "FF ", "90 " to "90 ", "7F " to "7F ", "0A " to "0A ")
+                    } else {
+                        listOf(
+                            "Tab" to "    ",
+                            "{ }" to "{}",
+                            "( )" to "()",
+                            "[ ]" to "[]",
+                            "< >" to "<>",
+                            "\" \"" to "\"\"",
+                            ";" to ";",
+                            "=" to " = ",
+                            ":" to ": ",
+                            "//" to "// ",
+                            "#" to "# "
+                        )
+                    }
                     for ((label, value) in snippets) {
                         Box(
                             modifier = Modifier
@@ -851,22 +1037,32 @@ fun CodeEditorScreen(
                 .then(if (editMode) Modifier else Modifier.navigationBarsPadding())
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            if (isBinaryWarning && loaded && loadError == null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(c.orange.copy(alpha = 0.14f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "This file looks binary — editing and saving may corrupt it.",
-                        fontSize = 12.sp,
-                        color = c.orange,
-                        modifier = Modifier.weight(1f)
-                    )
+            if (loaded && loadError == null && (isAxmlDecoded || hexMode || targetInfo?.archivePath != null)) {
+                val bannerText = when {
+                    isAxmlDecoded -> "Decoded Android Binary XML (AXML) — clean XML preview & edit"
+                    hexMode && targetInfo?.archivePath != null -> "Hex Byte Editor (inside ${File(targetInfo.archivePath).name}) — tap Edit to patch bytes & Save"
+                    hexMode -> "Paged Hex & ASCII Editor — zero-lag byte editing for binaries"
+                    targetInfo?.archivePath != null -> "Editing inside archive (${File(targetInfo.archivePath).name}) — Save updates archive directly"
+                    else -> ""
+                }
+                if (bannerText.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.teal.copy(alpha = 0.13f))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = bannerText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.teal,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -880,9 +1076,9 @@ fun CodeEditorScreen(
             ) {
                 when {
                     !loaded -> {
-                        CircularProgressIndicator(
-                            color = c.teal,
-                            modifier = Modifier.align(Alignment.Center)
+                        CodeEditorLoadingSkeleton(
+                            fileName = name,
+                            statusLabel = loadStatus
                         )
                     }
                     loadError != null -> {
@@ -901,60 +1097,127 @@ fun CodeEditorScreen(
                             lineHeight = lineHeightSp,
                             color = c.textPrimary
                         )
-                        val gutterDigits = lineCount.toString().length.coerceAtLeast(2)
-                        val gutterWidth = (gutterDigits * 9 + 18).dp
+                        val gutterDigits = totalLines.toString().length.coerceAtLeast(3)
+                        val gutterWidth = (gutterDigits * 9 + 16).dp
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(vScroll)
-                                .height(IntrinsicSize.Min)
-                        ) {
-                            // Line numbers gutter
-                            Text(
-                                text = lineNumbersText,
-                                style = TextStyle(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = fontSizeSp.sp,
-                                    lineHeight = lineHeightSp,
-                                    color = c.sectionHeader,
-                                    textAlign = TextAlign.End
-                                ),
+                        if (editMode) {
+                            // Zero-lag Edit Surface (no IntrinsicSize.Min!)
+                            val vScroll = rememberScrollState()
+                            val hScroll = rememberScrollState()
+                            Row(
                                 modifier = Modifier
-                                    .width(gutterWidth)
-                                    .background(c.bg.copy(alpha = 0.65f))
-                                    .padding(horizontal = 6.dp, vertical = 12.dp)
-                            )
-
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .fillMaxHeight()
-                                    .background(c.divider)
-                            )
-
-                            val codeContainerModifier = Modifier
-                                .weight(1f)
-                                .then(if (wordWrap) Modifier else Modifier.horizontalScroll(hScroll))
-                                .padding(12.dp)
-
-                            if (editMode) {
+                                    .fillMaxSize()
+                                    .verticalScroll(vScroll)
+                            ) {
+                                Text(
+                                    text = gutterNumbers,
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = lineHeightSp,
+                                        color = c.sectionHeader,
+                                        textAlign = TextAlign.End
+                                    ),
+                                    modifier = Modifier
+                                        .width(gutterWidth)
+                                        .background(c.bg.copy(alpha = 0.55f))
+                                        .padding(horizontal = 6.dp, vertical = 12.dp)
+                                )
+                                val editorModifier = Modifier
+                                    .weight(1f)
+                                    .then(if (wordWrap) Modifier else Modifier.horizontalScroll(hScroll))
+                                    .padding(12.dp)
                                 BasicTextField(
                                     value = fieldValue,
                                     onValueChange = { updateTextWithHistory(it) },
                                     textStyle = codeStyle,
                                     cursorBrush = SolidColor(c.teal),
                                     visualTransformation = visualTransformation,
-                                    modifier = codeContainerModifier
+                                    modifier = editorModifier
                                         .widthIn(min = 320.dp)
                                         .testTag("text_editor_field")
                                 )
-                            } else {
-                                SelectionContainer(modifier = codeContainerModifier) {
-                                    Text(
-                                        text = highlightedText,
-                                        style = codeStyle
-                                    )
+                            }
+                        } else {
+                            // Virtualized 120fps LazyColumn Read/Browse Mode (tap any line to jump into Edit!)
+                            val hScroll = rememberScrollState()
+                            SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    state = viewListState,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    itemsIndexed(
+                                        items = docLines,
+                                        key = { index, _ -> index }
+                                    ) { idx, lineText ->
+                                        val isActiveFind = findMatchLines.getOrNull(activeMatchIndex) == idx
+                                        val styledLine = remember(lineText, activeLang, syntaxPalette, findQuery, isActiveFind) {
+                                            highlightCode(
+                                                text = lineText,
+                                                lang = activeLang,
+                                                palette = syntaxPalette,
+                                                findQuery = findQuery,
+                                                activeMatchCharOffset = if (isActiveFind) 0 else -1
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(if (isActiveFind) syntaxPalette.matchBg.copy(alpha = 0.22f) else Color.Transparent)
+                                                .clickable {
+                                                    if (!hexMode) {
+                                                        loadChunkWindow(docLines, idx)
+                                                    } else {
+                                                        highlightedChunk = AnnotatedString(fieldValue.text)
+                                                    }
+                                                    editMode = true
+                                                }
+                                        ) {
+                                            Text(
+                                                text = if (hexMode) String.format(Locale.US, "%d", idx + 1) else "${idx + 1}",
+                                                style = TextStyle(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = fontSizeSp.sp,
+                                                    lineHeight = lineHeightSp,
+                                                    color = c.sectionHeader,
+                                                    textAlign = TextAlign.End
+                                                ),
+                                                modifier = Modifier
+                                                    .width(gutterWidth)
+                                                    .background(c.bg.copy(alpha = 0.55f))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .then(if (wordWrap) Modifier.weight(1f) else Modifier.weight(1f).horizontalScroll(hScroll))
+                                                    .padding(horizontal = 10.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = styledLine,
+                                                    style = codeStyle,
+                                                    softWrap = wordWrap,
+                                                    maxLines = if (wordWrap) Int.MAX_VALUE else 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                    item { Spacer(Modifier.height(24.dp)) }
+                                }
+                            }
+                        }
+
+                        if (isSaving) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(c.bg.copy(alpha = 0.94f))
+                                    .border(1.dp, c.teal, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 22.dp, vertical = 14.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    CircularProgressIndicator(color = c.teal, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
+                                    Text("Saving changes...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
                                 }
                             }
                         }
@@ -990,46 +1253,6 @@ fun CodeEditorScreen(
                     }
                 }
             }
-        )
-    }
-}
-
-@Composable
-private fun EditorChip(
-    label: String,
-    active: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-    testTag: String? = null
-) {
-    val c = LocalCryndalColors.current
-    val bg = when {
-        !enabled -> c.card.copy(alpha = 0.5f)
-        active -> c.teal.copy(alpha = 0.16f)
-        else -> c.card
-    }
-    val border = if (active && enabled) c.teal else c.divider
-    val fg = when {
-        !enabled -> c.textSecondary.copy(alpha = 0.45f)
-        active -> c.teal
-        else -> c.textPrimary
-    }
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(10.dp))
-            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = fg,
-            maxLines = 1
         )
     }
 }

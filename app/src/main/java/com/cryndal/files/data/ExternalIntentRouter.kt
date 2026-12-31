@@ -20,7 +20,15 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 
-enum class ExternalOpenKind { VIDEO, AUDIO, IMAGE, ARCHIVE }
+enum class ExternalOpenKind {
+    VIDEO,
+    AUDIO,
+    IMAGE,
+    ARCHIVE,
+    APK,
+    CODE_EDITOR,
+    TEXT_EDITOR
+}
 
 data class ExternalOpenRequest(
     val kind: ExternalOpenKind,
@@ -30,8 +38,9 @@ data class ExternalOpenRequest(
 )
 
 /**
- * Classifies and resolves external ACTION_VIEW intents routed through
- * Cryndal Player, Cryndal Image, and Cryndal Archive activity aliases.
+ * Classifies and resolves external ACTION_VIEW / ACTION_EDIT intents routed through
+ * Cryndal Player, Cryndal Image, Cryndal Archive, Cryndal Code Editor,
+ * Cryndal Text Editor, and Cryndal APK Inspector activity aliases.
  */
 object ExternalIntentRouter {
 
@@ -39,7 +48,8 @@ object ExternalIntentRouter {
     val pending: StateFlow<ExternalOpenRequest?> = _pending.asStateFlow()
 
     fun isViewIntent(intent: Intent?): Boolean {
-        return intent?.action == Intent.ACTION_VIEW && intent.data != null
+        val action = intent?.action
+        return (action == Intent.ACTION_VIEW || action == Intent.ACTION_EDIT) && intent.data != null
     }
 
     fun consumePending() {
@@ -49,12 +59,13 @@ object ExternalIntentRouter {
     suspend fun ingest(context: Context, intent: Intent) {
         val uri = intent.data ?: return
         val alias = intent.component?.className.orEmpty()
+        val action = intent.action
         val rawMime = (intent.type ?: runCatching { context.contentResolver.getType(uri) }.getOrNull())
             ?.lowercase(Locale.US)
             .orEmpty()
 
         val displayName = withContext(Dispatchers.IO) { resolveDisplayName(context, uri) }
-        val kind = classifyKind(alias, rawMime, displayName) ?: return
+        val kind = classifyKind(alias, action, rawMime, displayName) ?: return
 
         val resolvedTarget = withContext(Dispatchers.IO) {
             when (kind) {
@@ -65,12 +76,29 @@ object ExternalIntentRouter {
                         uri.toString()
                     }
                 }
-                ExternalOpenKind.IMAGE, ExternalOpenKind.ARCHIVE -> {
+                ExternalOpenKind.IMAGE, ExternalOpenKind.ARCHIVE, ExternalOpenKind.APK -> {
                     if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
                         uri.path!!
                     } else {
                         copyUriToCache(context, uri, displayName, kind)
                     }
+                }
+                ExternalOpenKind.CODE_EDITOR, ExternalOpenKind.TEXT_EDITOR -> {
+                    val directPath = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        uri.path!!
+                    } else {
+                        copyUriToCache(context, uri, displayName, kind)
+                    }
+                    if (!directPath.isNullOrBlank()) {
+                        CodeEditorTargetSession.put(
+                            directPath,
+                            CodeEditorTargetInfo(
+                                sourceUri = if (uri.scheme == "content") uri else null,
+                                forceTextModeLabel = if (kind == ExternalOpenKind.TEXT_EDITOR) "Text Editor" else null
+                            )
+                        )
+                    }
+                    directPath
                 }
             }
         } ?: return
@@ -83,20 +111,66 @@ object ExternalIntentRouter {
         )
     }
 
-    private fun classifyKind(alias: String, mime: String, name: String): ExternalOpenKind? {
+    private fun classifyKind(alias: String, action: String?, mime: String, name: String): ExternalOpenKind? {
         return when {
+            alias.endsWith("CryndalApkInspectorAlias") ||
+                mime == "application/vnd.android.package-archive" ||
+                FileUtils.isApkName(name) ||
+                FileUtils.ext(name) in setOf("apks", "xapk", "apkm", "aab") ->
+                ExternalOpenKind.APK
+
+            alias.endsWith("CryndalTextEditorAlias") ->
+                ExternalOpenKind.TEXT_EDITOR
+
+            alias.endsWith("CryndalCodeEditorAlias") ->
+                ExternalOpenKind.CODE_EDITOR
+
             alias.endsWith("CryndalImageAlias") || mime.startsWith("image/") || FileUtils.isImageName(name) ->
                 ExternalOpenKind.IMAGE
+
             alias.endsWith("CryndalArchiveAlias") || isArchiveMime(mime) || FileUtils.isSupportedArchiveName(name) ->
                 ExternalOpenKind.ARCHIVE
+
             mime.startsWith("audio/") || mime == "application/ogg" || mime == "application/x-flac" || FileUtils.isAudioName(name) ->
                 ExternalOpenKind.AUDIO
+
             mime.startsWith("video/") || mime == "application/x-matroska" || mime.contains("realmedia") || FileUtils.isVideoName(name) ->
                 ExternalOpenKind.VIDEO
+
             alias.endsWith("CryndalPlayerAlias") ->
                 if (FileUtils.isAudioName(name)) ExternalOpenKind.AUDIO else ExternalOpenKind.VIDEO
+
+            FileUtils.isCodeExt(FileUtils.ext(name)) || isCodeMime(mime) ->
+                ExternalOpenKind.CODE_EDITOR
+
+            mime == "text/plain" || mime == "text/csv" || mime == "text/rtf" || FileUtils.isTextExt(FileUtils.ext(name)) ->
+                ExternalOpenKind.TEXT_EDITOR
+
+            action == Intent.ACTION_EDIT ->
+                ExternalOpenKind.CODE_EDITOR
+
             else -> null
         }
+    }
+
+    private fun isCodeMime(mime: String): Boolean {
+        return mime == "text/xml" ||
+            mime == "application/xml" ||
+            mime == "application/xhtml+xml" ||
+            mime == "application/json" ||
+            mime == "text/html" ||
+            mime == "text/css" ||
+            mime == "text/javascript" ||
+            mime == "application/javascript" ||
+            mime == "application/x-javascript" ||
+            mime == "application/x-sh" ||
+            mime == "text/markdown" ||
+            mime == "text/x-markdown" ||
+            mime == "application/yaml" ||
+            mime == "text/yaml" ||
+            mime == "application/toml" ||
+            mime == "application/sql" ||
+            mime.startsWith("text/x-")
     }
 
     private fun isArchiveMime(mime: String): Boolean {
@@ -128,13 +202,18 @@ object ExternalIntentRouter {
                 }
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "media_file"
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file"
     }
 
     private fun copyUriToCache(context: Context, uri: Uri, displayName: String, kind: ExternalOpenKind): String? {
         return try {
             val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val folder = File(context.cacheDir, if (kind == ExternalOpenKind.IMAGE) "ext_images" else "ext_archives")
+            val sub = when (kind) {
+                ExternalOpenKind.IMAGE -> "ext_images"
+                ExternalOpenKind.ARCHIVE, ExternalOpenKind.APK -> "ext_archives"
+                else -> "ext_texts"
+            }
+            val folder = File(context.cacheDir, sub)
             if (!folder.exists()) folder.mkdirs()
             val out = File(folder, "${System.currentTimeMillis()}_$safeName")
             context.contentResolver.openInputStream(uri)?.use { input ->

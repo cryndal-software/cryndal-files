@@ -18,9 +18,11 @@ import android.os.Environment
 import android.os.StatFs
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.cryndal.files.data.ApkInstaller
 import com.cryndal.files.data.Dbg
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.InstallOutcome
 import com.cryndal.files.data.MediaCategory
 import com.cryndal.files.data.MediaCategoryScanner
 import com.cryndal.files.data.MountInfo
@@ -1071,17 +1073,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Downloaded file is empty")
             return
         }
-        try {
-            val i = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(
-                    FileProviderLite.uriFor(ctx, f),
-                    "application/vnd.android.package-archive"
-                )
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        viewModelScope.launch {
+            when (val outcome = ApkInstaller.installPackage(ctx, f)) {
+                is InstallOutcome.Success -> showToast(outcome.message)
+                is InstallOutcome.ConfirmationLaunched -> showToast(outcome.message)
+                is InstallOutcome.NeedsPermission -> showToast(outcome.message)
+                is InstallOutcome.Error -> showToast(outcome.message)
             }
-            ctx.startActivity(i)
-        } catch (e: Exception) {
-            showToast("Could not open the installer: ${e.message}")
         }
     }
 

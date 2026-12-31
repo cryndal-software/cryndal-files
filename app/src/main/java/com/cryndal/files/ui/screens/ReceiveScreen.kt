@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,12 +68,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cryndal.files.R
+import com.cryndal.files.data.ApkInstaller
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.InstallOutcome
 import com.cryndal.files.share.ReceivedShareFile
 import com.cryndal.files.share.WifiDirectController
 import com.cryndal.files.ui.components.CryndalTopBar
 import com.cryndal.files.ui.components.GhostActionButton
+import kotlinx.coroutines.launch
 import com.cryndal.files.ui.components.PillButton
 import com.cryndal.files.ui.components.TextPromptDialog
 import com.cryndal.files.ui.theme.LocalCryndalColors
@@ -87,6 +91,7 @@ fun ReceiveScreen(
     val c = LocalCryndalColors.current
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var showRenameDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(ctx) {
@@ -127,6 +132,19 @@ fun ReceiveScreen(
     }
 
     fun openReceived(item: ReceivedShareFile) {
+        val localFile = item.file
+        if (localFile != null && localFile.exists() && FileUtils.isApkName(item.name)) {
+            scope.launch {
+                viewModel.showToast("Preparing ${item.name}…")
+                when (val outcome = ApkInstaller.installPackage(ctx, localFile)) {
+                    is InstallOutcome.Success -> viewModel.showToast(outcome.message)
+                    is InstallOutcome.ConfirmationLaunched -> viewModel.showToast(outcome.message)
+                    is InstallOutcome.NeedsPermission -> viewModel.showToast(outcome.message)
+                    is InstallOutcome.Error -> viewModel.showToast(outcome.message)
+                }
+            }
+            return
+        }
         try {
             val uri = item.contentUri ?: item.file?.let { FileProviderLite.uriFor(ctx, it) }
             if (uri == null) {
@@ -384,7 +402,7 @@ fun ReceiveScreen(
                 )
             } else {
                 st.receivedFiles.forEach { item ->
-                    val isApk = item.name.endsWith(".apk", ignoreCase = true)
+                    val isApk = FileUtils.isApkName(item.name)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

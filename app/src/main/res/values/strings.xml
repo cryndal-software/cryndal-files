@@ -12,4 +12,7 @@
     <string name="player_target_label">Cryndal Player</string>
     <string name="image_viewer_label">Cryndal Image</string>
     <string name="archive_viewer_label">Cryndal Archive</string>
+    <string name="code_editor_target_label">Cryndal Code Editor</string>
+    <string name="text_editor_target_label">Cryndal Text Editor</string>
+    <string name="apk_inspector_target_label">Cryndal APK Inspector</string>
 </resources>

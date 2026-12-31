@@ -329,4 +329,52 @@ object ShizukuManager {
     } catch (_: Throwable) {
         false
     }
+
+    fun installApks(
+        apkFiles: List<File>,
+        onProgress: ((String) -> Unit)? = null
+    ): Pair<Boolean, String> {
+        val svc = fileService ?: return false to "Shizuku service is not connected"
+        if (apkFiles.isEmpty()) return false to "No APK files to install"
+        var sessionId = -1
+        return try {
+            if (!svc.asBinder().pingBinder()) {
+                return false to "Shizuku connection dropped"
+            }
+            onProgress?.invoke("Shizuku: Creating install session…")
+            val totalSize = apkFiles.sumOf { it.length().coerceAtLeast(0L) }
+            sessionId = svc.createInstallSession(totalSize)
+            if (sessionId <= 0) {
+                return false to "Shizuku could not create package install session"
+            }
+            apkFiles.forEachIndexed { idx, file ->
+                val splitName = com.cryndal.files.data.ApkSplitSelector.sanitizeSplitName(file.name, idx)
+                onProgress?.invoke("Shizuku: Writing $splitName (${idx + 1}/${apkFiles.size})…")
+                val pfd = android.os.ParcelFileDescriptor.open(
+                    file,
+                    android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                )
+                val res = pfd.use {
+                    svc.writeInstallSession(sessionId, splitName, file.length(), it)
+                }
+                if (!res.startsWith("OK")) {
+                    try { svc.abandonInstallSession(sessionId) } catch (_: Throwable) {}
+                    return false to res.removePrefix("ERR:")
+                }
+            }
+            onProgress?.invoke("Shizuku: Committing package…")
+            val commitRes = svc.commitInstallSession(sessionId)
+            if (commitRes == "OK") {
+                true to "Installed via Shizuku"
+            } else {
+                try { svc.abandonInstallSession(sessionId) } catch (_: Throwable) {}
+                false to commitRes.removePrefix("ERR:")
+            }
+        } catch (t: Throwable) {
+            if (sessionId > 0) {
+                try { svc.abandonInstallSession(sessionId) } catch (_: Throwable) {}
+            }
+            false to (t.message ?: "Shizuku install failed")
+        }
+    }
 }

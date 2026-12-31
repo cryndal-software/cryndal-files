@@ -239,29 +239,6 @@ fun HomeDashboard(
             )
         }
 
-        SectionHeader("TURBOSHARE • OFFLINE", topPadding = 18.dp)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ShareCard(
-                title = "Send",
-                sub = "Wi-Fi Direct / QR / Web",
-                iconRes = R.drawable.ic_upload_w,
-                iconBg = c.teal,
-                onClick = onOpenSend,
-                modifier = Modifier.weight(1f).testTag("card_send")
-            )
-            ShareCard(
-                title = "Receive",
-                sub = "Instant QR pairing",
-                iconRes = R.drawable.ic_download_w,
-                iconBg = c.blue,
-                onClick = onOpenReceive,
-                modifier = Modifier.weight(1f).testTag("card_receive")
-            )
-        }
-
         SectionHeader("SYSTEM & SHORTCUTS", topPadding = 18.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -316,6 +293,29 @@ fun HomeDashboard(
                 iconBg = if (rootActive) c.red else c.grayBlue,
                 onClick = onOpenRootDir,
                 modifier = Modifier.weight(1f).testTag("card_root_manager")
+            )
+        }
+
+        SectionHeader("TURBOSHARE • OFFLINE", topPadding = 18.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ShareCard(
+                title = "Send",
+                sub = "Wi-Fi Direct / QR / Web",
+                iconRes = R.drawable.ic_upload_w,
+                iconBg = c.teal,
+                onClick = onOpenSend,
+                modifier = Modifier.weight(1f).testTag("card_send")
+            )
+            ShareCard(
+                title = "Receive",
+                sub = "Instant QR pairing",
+                iconRes = R.drawable.ic_download_w,
+                iconBg = c.blue,
+                onClick = onOpenReceive,
+                modifier = Modifier.weight(1f).testTag("card_receive")
             )
         }
         Spacer(Modifier.height(16.dp))

@@ -447,5 +447,62 @@ object RootHelper {
         return runSuCommand("mv ${quote(oldPath)} ${quote(newPath)}", timeoutMs = 5000) != null
     }
 
+    fun installApkFiles(
+        apkFiles: List<File>,
+        onProgress: ((String) -> Unit)? = null
+    ): Pair<Boolean, String> {
+        if (!isRootActive()) return false to "Root access is not active"
+        if (apkFiles.isEmpty()) return false to "No APK files to install"
+        onProgress?.invoke("Root: Creating install session…")
+        val totalSize = apkFiles.sumOf { it.length().coerceAtLeast(0L) }
+        val createCmd = if (totalSize > 0L) {
+            "pm install-create -r -S $totalSize 2>&1"
+        } else {
+            "pm install-create -r 2>&1"
+        }
+        val createOut = runSuCommand(createCmd, timeoutMs = 12_000).orEmpty()
+        val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (sessionId == null || sessionId <= 0) {
+            // Fallback for single APK on older Android ROMs
+            if (apkFiles.size == 1) {
+                val single = apkFiles[0]
+                onProgress?.invoke("Root: Installing ${single.name}…")
+                val fallback = runSuCommand(
+                    "cat ${quote(single.absolutePath)} | pm install -r -S ${single.length()} 2>&1",
+                    timeoutMs = 120_000
+                ).orEmpty()
+                return if (fallback.contains("Success", ignoreCase = true)) {
+                    true to "Installed via Root"
+                } else {
+                    false to (fallback.trim().ifBlank { createOut.trim().ifBlank { "Root install failed" } })
+                }
+            }
+            return false to (createOut.trim().ifBlank { "Could not create root install session" })
+        }
+
+        apkFiles.forEachIndexed { idx, file ->
+            val splitName = ApkSplitSelector.sanitizeSplitName(file.name, idx)
+            onProgress?.invoke("Root: Writing $splitName (${idx + 1}/${apkFiles.size})…")
+            val timeout = (file.length() / 2048L + 45_000L).coerceIn(45_000L, 180_000L)
+            val writeOut = runSuCommand(
+                "cat ${quote(file.absolutePath)} | pm install-write -S ${file.length()} $sessionId $splitName - 2>&1",
+                timeoutMs = timeout
+            ).orEmpty()
+            if (!writeOut.contains("Success", ignoreCase = true) && writeOut.isNotBlank()) {
+                runSuCommand("pm install-abandon $sessionId 2>&1", timeoutMs = 5_000)
+                return false to writeOut.trim()
+            }
+        }
+
+        onProgress?.invoke("Root: Finalizing package…")
+        val commitOut = runSuCommand("pm install-commit $sessionId 2>&1", timeoutMs = 60_000).orEmpty()
+        return if (commitOut.contains("Success", ignoreCase = true)) {
+            true to "Installed via Root"
+        } else {
+            runSuCommand("pm install-abandon $sessionId 2>&1", timeoutMs = 5_000)
+            false to (commitOut.trim().ifBlank { "Root install commit failed" })
+        }
+    }
+
     private fun quote(s: String): String = "'${s.replace("'", "'\\''")}'"
 }

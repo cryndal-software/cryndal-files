@@ -157,6 +157,192 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- External Open / Edit With: Code & Config Files -> Cryndal Code Editor -->
+        <activity-alias
+            android:name=".CryndalCodeEditorAlias"
+            android:targetActivity=".MainActivity"
+            android:label="@string/code_editor_target_label"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="text/css" />
+                <data android:mimeType="text/javascript" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/x-javascript" />
+                <data android:mimeType="text/x-java-source" />
+                <data android:mimeType="text/x-java" />
+                <data android:mimeType="text/x-kotlin" />
+                <data android:mimeType="text/x-python" />
+                <data android:mimeType="text/x-c" />
+                <data android:mimeType="text/x-csrc" />
+                <data android:mimeType="text/x-c++src" />
+                <data android:mimeType="text/x-chdr" />
+                <data android:mimeType="application/x-sh" />
+                <data android:mimeType="text/x-shellscript" />
+                <data android:mimeType="text/markdown" />
+                <data android:mimeType="text/x-markdown" />
+                <data android:mimeType="application/yaml" />
+                <data android:mimeType="text/yaml" />
+                <data android:mimeType="text/x-yaml" />
+                <data android:mimeType="application/toml" />
+                <data android:mimeType="application/sql" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.kt" />
+                <data android:pathPattern=".*\\.kts" />
+                <data android:pathPattern=".*\\.java" />
+                <data android:pathPattern=".*\\.py" />
+                <data android:pathPattern=".*\\.js" />
+                <data android:pathPattern=".*\\.mjs" />
+                <data android:pathPattern=".*\\.jsx" />
+                <data android:pathPattern=".*\\.ts" />
+                <data android:pathPattern=".*\\.tsx" />
+                <data android:pathPattern=".*\\.c" />
+                <data android:pathPattern=".*\\.cpp" />
+                <data android:pathPattern=".*\\.cc" />
+                <data android:pathPattern=".*\\.h" />
+                <data android:pathPattern=".*\\.hpp" />
+                <data android:pathPattern=".*\\.cs" />
+                <data android:pathPattern=".*\\.rs" />
+                <data android:pathPattern=".*\\.go" />
+                <data android:pathPattern=".*\\.dart" />
+                <data android:pathPattern=".*\\.php" />
+                <data android:pathPattern=".*\\.rb" />
+                <data android:pathPattern=".*\\.swift" />
+                <data android:pathPattern=".*\\.lua" />
+                <data android:pathPattern=".*\\.sh" />
+                <data android:pathPattern=".*\\.bash" />
+                <data android:pathPattern=".*\\.xml" />
+                <data android:pathPattern=".*\\.XML" />
+                <data android:pathPattern=".*\\.html" />
+                <data android:pathPattern=".*\\.htm" />
+                <data android:pathPattern=".*\\.css" />
+                <data android:pathPattern=".*\\.scss" />
+                <data android:pathPattern=".*\\.json" />
+                <data android:pathPattern=".*\\.JSON" />
+                <data android:pathPattern=".*\\.json5" />
+                <data android:pathPattern=".*\\.yml" />
+                <data android:pathPattern=".*\\.yaml" />
+                <data android:pathPattern=".*\\.toml" />
+                <data android:pathPattern=".*\\.sql" />
+                <data android:pathPattern=".*\\.gradle" />
+                <data android:pathPattern=".*\\.pro" />
+                <data android:pathPattern=".*\\.smali" />
+                <data android:pathPattern=".*\\.aidl" />
+                <data android:pathPattern=".*\\.proto" />
+                <data android:pathPattern=".*\\.textproto" />
+                <data android:pathPattern=".*\\.sf" />
+                <data android:pathPattern=".*\\.SF" />
+                <data android:pathPattern=".*\\.mf" />
+                <data android:pathPattern=".*\\.MF" />
+                <data android:pathPattern=".*\\.md" />
+                <data android:pathPattern=".*\\.dex" />
+                <data android:pathPattern=".*\\.so" />
+                <data android:pathPattern=".*\\.arsc" />
+                <data android:pathPattern=".*\\.prof" />
+                <data android:pathPattern=".*\\.profm" />
+                <data android:pathPattern=".*\\.rsa" />
+                <data android:pathPattern=".*\\.RSA" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- External Open / Edit With: Plain Text -> Cryndal Text Editor -->
+        <activity-alias
+            android:name=".CryndalTextEditorAlias"
+            android:targetActivity=".MainActivity"
+            android:label="@string/text_editor_target_label"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="text/tab-separated-values" />
+                <data android:mimeType="text/rtf" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.txt" />
+                <data android:pathPattern=".*\\.TXT" />
+                <data android:pathPattern=".*\\.log" />
+                <data android:pathPattern=".*\\.ini" />
+                <data android:pathPattern=".*\\.cfg" />
+                <data android:pathPattern=".*\\.conf" />
+                <data android:pathPattern=".*\\.properties" />
+                <data android:pathPattern=".*\\.env" />
+                <data android:pathPattern=".*\\.csv" />
+                <data android:pathPattern=".*\\.tsv" />
+                <data android:pathPattern=".*\\.srt" />
+                <data android:pathPattern=".*\\.vtt" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- External Open With: APK -> Cryndal APK Inspector -->
+        <activity-alias
+            android:name=".CryndalApkInspectorAlias"
+            android:targetActivity=".MainActivity"
+            android:label="@string/apk_inspector_target_label"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.apk" />
+                <data android:pathPattern=".*\\.APK" />
+                <data android:pathPattern=".*\\.apks" />
+                <data android:pathPattern=".*\\.APKS" />
+                <data android:pathPattern=".*\\.xapk" />
+                <data android:pathPattern=".*\\.XAPK" />
+                <data android:pathPattern=".*\\.apkm" />
+                <data android:pathPattern=".*\\.APKM" />
+                <data android:pathPattern=".*\\.aab" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- External Share Target -> Cryndal Share -->
         <activity-alias
             android:name=".ShareTargetAlias"
@@ -176,6 +362,10 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity-alias>
+
+        <receiver
+            android:name=".data.ApkInstallReceiver"
+            android:exported="false" />
 
         <service
             android:name=".service.FileOperationService"

@@ -88,8 +88,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cryndal.files.R
+import com.cryndal.files.data.ApkInstaller
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.InstallOutcome
 import com.cryndal.files.data.MediaCategory
 import com.cryndal.files.data.PrivilegedFs
 import com.cryndal.files.data.RootHelper
@@ -224,34 +226,12 @@ fun HomeAndBrowserScreen(
 
     fun installApkFile(f: File) {
         scope.launch {
-            val localFile = withContext(Dispatchers.IO) {
-                PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
-            }
-            if (!localFile.exists()) {
-                viewModel.showToast("APK file not accessible")
-                return@launch
-            }
-            if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
-                try {
-                    ctx.startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:${ctx.packageName}")
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                    viewModel.showToast("Allow 'Install unknown apps' then tap Install again")
-                    return@launch
-                } catch (_: Exception) {
-                }
-            }
-            try {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(FileProviderLite.uriFor(ctx, localFile), "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                ctx.startActivity(intent)
-            } catch (e: Exception) {
-                viewModel.showToast("Could not install APK: ${e.message}")
+            viewModel.showToast("Preparing ${f.name}…")
+            when (val outcome = ApkInstaller.installPackage(ctx, f)) {
+                is InstallOutcome.Success -> viewModel.showToast(outcome.message)
+                is InstallOutcome.ConfirmationLaunched -> viewModel.showToast(outcome.message)
+                is InstallOutcome.NeedsPermission -> viewModel.showToast(outcome.message)
+                is InstallOutcome.Error -> viewModel.showToast(outcome.message)
             }
         }
     }
@@ -285,16 +265,18 @@ fun HomeAndBrowserScreen(
             viewModel.openDir(f)
             return
         }
+        val hexInspectExts = setOf("dex", "so", "arsc", "rsa", "dsa", "prof", "profm", "bin", "dat", "class", "o", "a", "wasm")
         when {
             FileUtils.isApk(f) -> apkQuickTarget = f
             FileUtils.isSupportedArchive(f) -> archiveQuickTarget = f
             FileUtils.isImage(f) -> {
-                scope.launch {
-                    val actual = withContext(Dispatchers.IO) {
-                        PrivilegedFs.materializeForRead(f.absolutePath, ctx.cacheDir)
+                val galleryPaths = st.entries
+                    .filter { entry ->
+                        st.entryMeta[entry.absolutePath]?.isDirectory != true && FileUtils.isImage(entry)
                     }
-                    onOpenImage(actual.absolutePath, f.name)
-                }
+                    .map { it.absolutePath }
+                ImageGallerySession.setGallery(galleryPaths)
+                onOpenImage(f.absolutePath, f.name)
             }
             FileUtils.isVideo(f) -> {
                 scope.launch {
@@ -312,9 +294,31 @@ fun HomeAndBrowserScreen(
                     onOpenAudio(actual.absolutePath, f.name)
                 }
             }
-            FileUtils.isCodeFile(f) -> onOpenText(f.absolutePath, f.name, true)
-            FileUtils.isTextFile(f) -> onOpenText(f.absolutePath, f.name, false)
-            else -> openFileWithIntent(f)
+            FileUtils.isCodeFile(f) -> {
+                com.cryndal.files.data.CodeEditorTargetSession.remove(f.absolutePath)
+                onOpenText(f.absolutePath, f.name, true)
+            }
+            FileUtils.isTextFile(f) -> {
+                com.cryndal.files.data.CodeEditorTargetSession.remove(f.absolutePath)
+                onOpenText(f.absolutePath, f.name, false)
+            }
+            FileUtils.ext(f) in hexInspectExts -> {
+                com.cryndal.files.data.CodeEditorTargetSession.remove(f.absolutePath)
+                onOpenText(f.absolutePath, f.name, false)
+            }
+            else -> {
+                val mime = FileUtils.mime(f)
+                val probe = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.fromFile(f), mime)
+                val hasExternal = runCatching {
+                    ctx.packageManager.queryIntentActivities(probe, 0).isNotEmpty()
+                }.getOrDefault(false)
+                if (hasExternal && mime != "*/*") {
+                    openFileWithIntent(f)
+                } else {
+                    com.cryndal.files.data.CodeEditorTargetSession.remove(f.absolutePath)
+                    onOpenText(f.absolutePath, f.name, false)
+                }
+            }
         }
     }
 
@@ -1040,6 +1044,7 @@ fun HomeAndBrowserScreen(
         AppsManagerSheet(
             onDismiss = { showAppsSheet = false },
             onInspectApk = { onOpenApk(it.absolutePath, it.name) },
+            onBrowseArchive = { onOpenZip(it.absolutePath, it.name) },
             onToast = { viewModel.showToast(it) }
         )
     }

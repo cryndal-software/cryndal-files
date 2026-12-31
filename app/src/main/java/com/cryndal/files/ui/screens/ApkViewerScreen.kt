@@ -137,11 +137,44 @@ private fun loadApkDetails(ctx: Context, apkPath: String): ApkDetails? {
         PackageManager.GET_SIGNATURES
     }
 
-    val pkgInfo: PackageInfo = try {
-        pm.getPackageArchiveInfo(resolvedPath, baseFlags or signFlag)
+    var tempExtractedBase: File? = null
+    val inspectTarget: File = try {
+        if (FileUtils.isSplitBundleName(file.name)) {
+            ZipFile(file).use { zf ->
+                val apkEntries = ArrayList<java.util.zip.ZipEntry>()
+                val en = zf.entries()
+                while (en.hasMoreElements()) {
+                    val e = en.nextElement()
+                    if (!e.isDirectory && e.name.lowercase(Locale.US).endsWith(".apk")) {
+                        apkEntries.add(e)
+                    }
+                }
+                val baseEntry = apkEntries.firstOrNull { com.cryndal.files.data.ApkSplitSelector.isBaseApkEntry(it.name) }
+                    ?: apkEntries.firstOrNull { !com.cryndal.files.data.ApkSplitSelector.isSplitFileName(it.name) }
+                    ?: apkEntries.firstOrNull()
+                if (baseEntry != null) {
+                    val out = File(ctx.cacheDir, "inspect_base_${System.nanoTime()}.apk")
+                    zf.getInputStream(baseEntry).use { inp ->
+                        java.io.FileOutputStream(out).use { fos -> inp.copyTo(fos) }
+                    }
+                    tempExtractedBase = out
+                    out
+                } else file
+            }
+        } else file
     } catch (_: Throwable) {
-        pm.getPackageArchiveInfo(resolvedPath, baseFlags)
-    } ?: return null
+        file
+    }
+    val inspectPath = inspectTarget.absolutePath
+
+    val pkgInfo: PackageInfo = try {
+        pm.getPackageArchiveInfo(inspectPath, baseFlags or signFlag)
+    } catch (_: Throwable) {
+        pm.getPackageArchiveInfo(inspectPath, baseFlags)
+    } ?: run {
+        try { tempExtractedBase?.delete() } catch (_: Throwable) {}
+        return null
+    }
 
     val appInfo = pkgInfo.applicationInfo
     var label = file.name
@@ -150,8 +183,8 @@ private fun loadApkDetails(ctx: Context, apkPath: String): ApkDetails? {
     var targetSdk = 0
 
     if (appInfo != null) {
-        appInfo.sourceDir = resolvedPath
-        appInfo.publicSourceDir = resolvedPath
+        appInfo.sourceDir = inspectPath
+        appInfo.publicSourceDir = inspectPath
         label = try {
             appInfo.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: file.name
         } catch (_: Throwable) {
@@ -213,6 +246,7 @@ private fun loadApkDetails(ctx: Context, apkPath: String): ApkDetails? {
     } catch (_: Throwable) {
     }
 
+    try { tempExtractedBase?.delete() } catch (_: Throwable) {}
     return ApkDetails(
         appLabel = label,
         packageName = pkgInfo.packageName ?: "unknown",
@@ -257,34 +291,25 @@ fun ApkViewerScreen(
         loading = false
     }
 
+    var installingStatus by remember { mutableStateOf<String?>(null) }
+
     fun installApk() {
-        if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
-            try {
-                ctx.startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${ctx.packageName}")
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-                Toast.makeText(ctx, "Allow 'Install unknown apps' then tap Install again", Toast.LENGTH_LONG).show()
-                return
-            } catch (_: Exception) {
-            }
-        }
+        if (installingStatus != null) return
+        installingStatus = "Preparing…"
         scope.launch {
-            val f = withContext(Dispatchers.IO) { PrivilegedFs.materializeForRead(path, ctx.cacheDir) }
-            if (!f.exists()) {
-                Toast.makeText(ctx, "APK file not found", Toast.LENGTH_SHORT).show()
-                return@launch
+            val outcome = com.cryndal.files.data.ApkInstaller.installPackage(ctx, File(path)) { msg ->
+                installingStatus = msg
             }
-            try {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(FileProviderLite.uriFor(ctx, f), "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                ctx.startActivity(intent)
-            } catch (e: Exception) {
-                Toast.makeText(ctx, "Could not launch installer: ${e.message}", Toast.LENGTH_SHORT).show()
+            installingStatus = null
+            when (outcome) {
+                is com.cryndal.files.data.InstallOutcome.Success ->
+                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_SHORT).show()
+                is com.cryndal.files.data.InstallOutcome.ConfirmationLaunched ->
+                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_SHORT).show()
+                is com.cryndal.files.data.InstallOutcome.NeedsPermission ->
+                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
+                is com.cryndal.files.data.InstallOutcome.Error ->
+                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -420,10 +445,12 @@ fun ApkViewerScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = if (info.installedVersion != null) "Update / Install" else "Install APK",
+                                        text = installingStatus ?: if (info.installedVersion != null) "Update / Install" else "Install APK",
                                         color = Color.White,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Box(

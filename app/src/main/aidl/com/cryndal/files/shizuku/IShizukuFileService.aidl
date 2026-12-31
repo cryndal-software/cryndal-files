@@ -15,4 +15,8 @@ interface IShizukuFileService {
     boolean copyPath(String srcPath, String dstPath);
     ParcelFileDescriptor openRead(String path);
     ParcelFileDescriptor openWrite(String path);
+    int createInstallSession(long totalSizeBytes);
+    String writeInstallSession(int sessionId, String splitName, long sizeBytes, in ParcelFileDescriptor pfd);
+    String commitInstallSession(int sessionId);
+    void abandonInstallSession(int sessionId);
 }

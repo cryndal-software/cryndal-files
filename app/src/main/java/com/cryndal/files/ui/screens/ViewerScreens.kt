@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cryndal.files.R
 import com.cryndal.files.data.ArchiveHelper
+import com.cryndal.files.data.CodeEditorTargetInfo
+import com.cryndal.files.data.CodeEditorTargetSession
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
 import com.cryndal.files.data.PrivilegedFs
@@ -200,6 +202,17 @@ fun ZipViewerScreen(
         loadArchive(null)
     }
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, path) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && entries.isNotEmpty()) {
+                loadArchive(archivePassword)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     LaunchedEffect(Unit) {
         FileTaskManager.events.collect { ev ->
             if (ev.kind == FileTaskKind.EXTRACT) {
@@ -250,7 +263,22 @@ fun ZipViewerScreen(
         }
     }
 
-    fun openEntry(entry: ZipEntryInfo, forceCodeEditor: Boolean = false) {
+    fun registerArchiveEditSession(extractedPath: String, entryFullPath: String, size: Long) {
+        if (FileUtils.isZipContainerName(File(path).name)) {
+            CodeEditorTargetSession.put(
+                extractedPath,
+                CodeEditorTargetInfo(
+                    archivePath = path,
+                    archiveEntryPath = entryFullPath,
+                    archiveOriginalSize = size
+                )
+            )
+        } else {
+            CodeEditorTargetSession.remove(extractedPath)
+        }
+    }
+
+    fun openEntry(entry: ZipEntryInfo, forceCodeEditor: Boolean = false, forceExternal: Boolean = false) {
         busyMessage = "Extracting ${entry.fileName}…"
         scope.launch {
             val out = try {
@@ -267,11 +295,28 @@ fun ZipViewerScreen(
                 Toast.makeText(ctx, "Could not extract entry", Toast.LENGTH_SHORT).show()
                 return@launch
             }
+            if (forceExternal) {
+                val mime = FileUtils.mime(out)
+                val uri = FileProviderLite.uriFor(ctx, out)
+                val i = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    ctx.startActivity(Intent.createChooser(i, "Open"))
+                } catch (_: Exception) {
+                    Toast.makeText(ctx, "No app to open ($mime)", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
             when {
                 forceCodeEditor || FileUtils.isCodeOrTextName(entry.fileName) -> {
-                    onOpenText(out.absolutePath, entry.fileName, !forceCodeEditor && FileUtils.isCodeExt(FileUtils.ext(entry.fileName)))
+                    registerArchiveEditSession(out.absolutePath, entry.fullPath, entry.size)
+                    val startInEdit = !forceCodeEditor && FileUtils.isCodeExt(FileUtils.ext(entry.fileName))
+                    onOpenText(out.absolutePath, entry.fileName, startInEdit || forceCodeEditor)
                 }
                 FileUtils.isImage(out) -> {
+                    ImageGallerySession.clear()
                     onOpenImage(out.absolutePath, entry.fullPath)
                 }
                 FileUtils.isVideo(out) -> {
@@ -287,17 +332,9 @@ fun ZipViewerScreen(
                     onOpenArchive(out.absolutePath, entry.fileName)
                 }
                 else -> {
-                    val mime = FileUtils.mime(out)
-                    val uri = FileProviderLite.uriFor(ctx, out)
-                    val i = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, mime)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    try {
-                        ctx.startActivity(Intent.createChooser(i, "Open"))
-                    } catch (_: Exception) {
-                        Toast.makeText(ctx, "No app to open ($mime)", Toast.LENGTH_SHORT).show()
-                    }
+                    // Open binary / dex / arsc / so / prof / rsa / unknown files in Cryndal Code & Hex Editor!
+                    registerArchiveEditSession(out.absolutePath, entry.fullPath, entry.size)
+                    onOpenText(out.absolutePath, entry.fileName, false)
                 }
             }
         }
@@ -556,7 +593,16 @@ fun ZipViewerScreen(
                                 openEntry(entry, forceCodeEditor = true)
                             }
                             .padding(vertical = 12.dp)
-                    ) { Text("Open in Code Editor", fontSize = 15.sp) }
+                    ) { Text("Edit in Code / Hex Editor", fontSize = 15.sp) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedEntryMenu = null
+                                openEntry(entry, forceExternal = true)
+                            }
+                            .padding(vertical = 12.dp)
+                    ) { Text("Open with external app", fontSize = 15.sp) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

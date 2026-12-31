@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,6 +50,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,10 +68,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cryndal.files.R
+import com.cryndal.files.data.ApkInstaller
+import com.cryndal.files.data.DeviceApkEntry
+import com.cryndal.files.data.DeviceApkScanner
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
+import com.cryndal.files.data.InstallOutcome
+import com.cryndal.files.data.RootHelper
 import com.cryndal.files.share.InstalledAppEntry
 import com.cryndal.files.share.InstalledAppsHelper
+import com.cryndal.files.shizuku.ShizukuManager
 import com.cryndal.files.ui.theme.LocalCryndalColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -77,12 +86,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppsManagerSheet(
     onDismiss: () -> Unit,
     onInspectApk: (File) -> Unit,
+    onBrowseArchive: (File) -> Unit,
     onToast: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -90,6 +102,10 @@ fun AppsManagerSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    // 0 = Installed Apps (left), 1 = APK & Splits on device (right)
+    var activeTab by remember { mutableIntStateOf(0) }
+
+    // Installed Apps tab state
     var apps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
@@ -97,6 +113,25 @@ fun AppsManagerSheet(
     var sortBy by remember { mutableStateOf("name") } // "name" or "size"
     var selectedAppForAction by remember { mutableStateOf<InstalledAppEntry?>(null) }
     var extractingApp by remember { mutableStateOf<String?>(null) }
+
+    // Device APKs & Splits tab state
+    var deviceApks by remember {
+        mutableStateOf(DeviceApkScanner.getCachedEntries() ?: emptyList())
+    }
+    var scanningApks by remember { mutableStateOf(DeviceApkScanner.getCachedEntries() == null) }
+    var apkSearchQuery by remember { mutableStateOf("") }
+    var apkFilterKind by remember { mutableStateOf("all") }
+    var apkSortMode by remember { mutableStateOf("date") }
+    var installingApkPath by remember { mutableStateOf<String?>(null) }
+    var installStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    val installerModeLabel = remember(activeTab, installingApkPath) {
+        when {
+            RootHelper.isRootActive() -> "Root"
+            ShizukuManager.isReady() -> "Shizuku"
+            else -> "System"
+        }
+    }
 
     fun loadApps(includeSystem: Boolean) {
         loading = true
@@ -109,8 +144,29 @@ fun AppsManagerSheet(
         }
     }
 
+    fun loadDeviceApks(forceRefresh: Boolean) {
+        scanningApks = deviceApks.isEmpty() || forceRefresh
+        scope.launch {
+            val list = DeviceApkScanner.scanAllApks(ctx, forceRefresh = forceRefresh)
+            deviceApks = list
+            scanningApks = false
+        }
+    }
+
     LaunchedEffect(showSystemApps) {
         loadApps(showSystemApps)
+    }
+
+    LaunchedEffect(Unit) {
+        loadDeviceApks(forceRefresh = DeviceApkScanner.getCachedEntries() == null)
+    }
+
+    LaunchedEffect(Unit) {
+        ApkInstaller.events.collect { ev ->
+            if (ev.success) {
+                loadApps(showSystemApps)
+            }
+        }
     }
 
     val filteredApps = remember(apps, searchQuery, sortBy) {
@@ -131,7 +187,10 @@ fun AppsManagerSheet(
         sheetState = sheetState,
         containerColor = c.bg,
         dragHandle = null,
-        modifier = Modifier.fillMaxHeight(0.92f)
+        modifier = Modifier
+            .statusBarsPadding()
+            .padding(top = 12.dp)
+            .fillMaxHeight(0.86f)
     ) {
         Column(
             modifier = Modifier
@@ -142,41 +201,84 @@ fun AppsManagerSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(c.blue.copy(alpha = 0.15f)),
+                        .background(if (activeTab == 0) c.blue.copy(alpha = 0.15f) else c.teal.copy(alpha = 0.15f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_apps_w),
+                        painter = painterResource(if (activeTab == 0) R.drawable.ic_apps_w else R.drawable.ic_apk),
                         contentDescription = "Apps",
-                        tint = c.blue,
+                        tint = if (activeTab == 0) c.blue else c.teal,
                         modifier = Modifier.size(22.dp)
                     )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (activeTab == 0) "App Manager" else "APK & Splits",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.textPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val modeColor = when (installerModeLabel) {
+                            "Root" -> c.red
+                            "Shizuku" -> c.green
+                            else -> c.blue
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(modeColor.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = installerModeLabel.uppercase(Locale.US),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = modeColor
+                            )
+                        }
+                    }
                     Text(
-                        text = "Installed Apps",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.textPrimary
-                    )
-                    Text(
-                        text = if (loading) "Loading installed packages..."
-                        else "${filteredApps.size} applications ${if (showSystemApps) "(including system)" else "(user apps)"}",
+                        text = if (activeTab == 0) {
+                            if (loading) "Loading installed packages..."
+                            else "${filteredApps.size} apps ${if (showSystemApps) "(including system)" else "(user apps)"}"
+                        } else {
+                            if (scanningApks) "Scanning storage for APK, APKS & Split APKs..."
+                            else "${deviceApks.size} installable packages found on phone"
+                        },
                         fontSize = 12.sp,
-                        color = c.textSecondary
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (activeTab == 1) {
+                    IconButton(
+                        onClick = { loadDeviceApks(forceRefresh = true) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_refresh_device_apks")
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_refresh_w),
+                            contentDescription = "Refresh APKs",
+                            tint = c.teal,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_close_w),
@@ -187,7 +289,112 @@ fun AppsManagerSheet(
                 }
             }
 
+            // Segmented Tab Bar: Installed Apps (Left) | APK & Splits (Right)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.card)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AppsTabButton(
+                    label = "Installed Apps (${apps.size})",
+                    selected = activeTab == 0,
+                    accent = c.blue,
+                    onClick = { activeTab = 0 },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tab_installed_apps")
+                )
+                AppsTabButton(
+                    label = if (scanningApks && deviceApks.isEmpty()) "APK & Splits (…)"
+                    else "APK & Splits (${deviceApks.size})",
+                    selected = activeTab == 1,
+                    accent = c.teal,
+                    onClick = { activeTab = 1 },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tab_device_apks")
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
             HorizontalDivider(color = c.divider)
+
+            if (activeTab == 1) {
+                DeviceApksTab(
+                    entries = deviceApks,
+                    loading = scanningApks,
+                    installingPath = installingApkPath,
+                    installStatusMessage = installStatusMessage,
+                    installerModeLabel = installerModeLabel,
+                    searchQuery = apkSearchQuery,
+                    onSearchQueryChange = { apkSearchQuery = it },
+                    filterKind = apkFilterKind,
+                    onFilterKindChange = { apkFilterKind = it },
+                    sortMode = apkSortMode,
+                    onSortModeChange = { apkSortMode = it },
+                    onInstallApk = { entry ->
+                        if (installingApkPath != null) return@DeviceApksTab
+                        installingApkPath = entry.file.absolutePath
+                        installStatusMessage = "Preparing ${entry.name}…"
+                        scope.launch {
+                            val outcome = ApkInstaller.installPackage(ctx, entry.file) { msg ->
+                                installStatusMessage = msg
+                            }
+                            installingApkPath = null
+                            installStatusMessage = null
+                            when (outcome) {
+                                is InstallOutcome.Success -> {
+                                    onToast(outcome.message)
+                                    loadApps(showSystemApps)
+                                }
+                                is InstallOutcome.ConfirmationLaunched -> onToast(outcome.message)
+                                is InstallOutcome.NeedsPermission -> onToast(outcome.message)
+                                is InstallOutcome.Error -> onToast(outcome.message)
+                            }
+                        }
+                    },
+                    onInspectApk = { f ->
+                        onDismiss()
+                        onInspectApk(f)
+                    },
+                    onBrowseArchive = { f ->
+                        onDismiss()
+                        onBrowseArchive(f)
+                    },
+                    onShareApk = { f ->
+                        try {
+                            val uri = FileProviderLite.uriFor(ctx, f)
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = FileUtils.mime(f)
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, f.name)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            ctx.startActivity(Intent.createChooser(shareIntent, "Share ${f.name}"))
+                        } catch (e: Exception) {
+                            onToast("Share failed: ${e.message}")
+                        }
+                    },
+                    onDeleteApk = { entry ->
+                        scope.launch(Dispatchers.IO) {
+                            val ok = FileUtils.deleteRec(entry.file)
+                            DeviceApkScanner.invalidate()
+                            val refreshed = DeviceApkScanner.scanAllApks(ctx, forceRefresh = true)
+                            withContext(Dispatchers.Main) {
+                                deviceApks = refreshed
+                                onToast(if (ok) "Deleted ${entry.name}" else "Could not delete ${entry.name}")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
 
             // Search and filters
             Column(
@@ -321,6 +528,7 @@ fun AppsManagerSheet(
                     }
                 }
             }
+            }
         }
     }
 
@@ -378,30 +586,53 @@ fun AppsManagerSheet(
 
                         val safeName = app.label.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").trim('_').ifEmpty { app.packageName }
                         val safeVer = app.versionName.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").ifEmpty { "1.0" }
-                        val targetApk = File(destDir, "${safeName}_v$safeVer.apk")
-
-                        FileInputStream(baseFile).use { input ->
-                            FileOutputStream(targetApk).use { output ->
-                                input.copyTo(output)
-                            }
-                        }
-
-                        // Also extract splits if present
-                        if (app.splitApkPaths.isNotEmpty()) {
-                            val splitsDir = File(destDir, "${safeName}_splits")
-                            splitsDir.mkdirs()
-                            app.splitApkPaths.forEach { sp ->
-                                val sf = File(sp)
-                                if (sf.exists()) {
-                                    val outSf = File(splitsDir, sf.name)
-                                    sf.inputStream().use { inp -> outSf.outputStream().use { outp -> inp.copyTo(outp) } }
+                        val outFile: File = if (app.splitApkPaths.isNotEmpty()) {
+                            val bundle = File(destDir, "${safeName}_v$safeVer.apks")
+                            ZipOutputStream(FileOutputStream(bundle)).use { zos ->
+                                val buf = ByteArray(32 * 1024)
+                                zos.putNextEntry(ZipEntry("base.apk"))
+                                FileInputStream(baseFile).use { inp ->
+                                    while (true) {
+                                        val n = inp.read(buf)
+                                        if (n <= 0) break
+                                        zos.write(buf, 0, n)
+                                    }
+                                }
+                                zos.closeEntry()
+                                app.splitApkPaths.forEachIndexed { idx, sp ->
+                                    val sf = File(sp)
+                                    if (sf.exists()) {
+                                        val eName = sf.name.ifBlank { "split_$idx.apk" }
+                                        zos.putNextEntry(ZipEntry(eName))
+                                        FileInputStream(sf).use { inp ->
+                                            while (true) {
+                                                val n = inp.read(buf)
+                                                if (n <= 0) break
+                                                zos.write(buf, 0, n)
+                                            }
+                                        }
+                                        zos.closeEntry()
+                                    }
                                 }
                             }
+                            bundle
+                        } else {
+                            val targetApk = File(destDir, "${safeName}_v$safeVer.apk")
+                            FileInputStream(baseFile).use { input ->
+                                FileOutputStream(targetApk).use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                            targetApk
                         }
 
+                        DeviceApkScanner.invalidate()
+                        val updatedList = DeviceApkScanner.scanAllApks(ctx, forceRefresh = true)
+
                         withContext(Dispatchers.Main) {
+                            deviceApks = updatedList
                             extractingApp = null
-                            onToast("Backed up to Download/Cryndal_APKs/${targetApk.name}")
+                            onToast("Backed up to Download/Cryndal_APKs/${outFile.name}")
                         }
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
@@ -659,7 +890,36 @@ private fun AppActionDialog(
 }
 
 @Composable
-private fun ActionRow(
+private fun AppsTabButton(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = LocalCryndalColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(9.dp),
+        color = if (selected) accent.copy(alpha = 0.18f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.45f)) else null,
+        modifier = modifier.height(48.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) accent else c.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ActionRow(
     @DrawableRes iconRes: Int,
     label: String,
     tint: Color,

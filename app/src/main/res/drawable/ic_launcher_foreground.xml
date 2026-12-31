@@ -10,6 +10,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_launcher_logo_crisp"
+        android:drawable="@drawable/ic_launcher_brand"
         android:gravity="center" />
 </layer-list>

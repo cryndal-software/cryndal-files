@@ -127,4 +127,94 @@ class ShizukuFileService : IShizukuFileService.Stub {
             null
         }
     }
+
+    override fun createInstallSession(totalSizeBytes: Long): Int {
+        return try {
+            val args = if (totalSizeBytes > 0L) {
+                arrayOf("pm", "install-create", "-r", "-S", totalSizeBytes.toString())
+            } else {
+                arrayOf("pm", "install-create", "-r")
+            }
+            val proc = ProcessBuilder(*args).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
+            proc.waitFor()
+            val m = Regex("\\[(\\d+)]").find(out)
+            m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    override fun writeInstallSession(
+        sessionId: Int,
+        splitName: String,
+        sizeBytes: Long,
+        pfd: ParcelFileDescriptor?
+    ): String {
+        if (pfd == null) return "ERR:Null APK descriptor"
+        var proc: Process? = null
+        return try {
+            val safeName = splitName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "base.apk" }
+            val args = if (sizeBytes > 0L) {
+                arrayOf("pm", "install-write", "-S", sizeBytes.toString(), sessionId.toString(), safeName, "-")
+            } else {
+                arrayOf("pm", "install-write", sessionId.toString(), safeName, "-")
+            }
+            proc = ProcessBuilder(*args).redirectErrorStream(true).start()
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                proc.outputStream.use { out ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                }
+            }
+            val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            val code = proc.waitFor()
+            if (code == 0 && (out.contains("Success", ignoreCase = true) || out.isEmpty())) {
+                "OK"
+            } else {
+                "ERR:${out.ifBlank { "Exit $code" }}"
+            }
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Write failed"}"
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) {}
+            try { pfd.close() } catch (_: Throwable) {}
+        }
+    }
+
+    override fun commitInstallSession(sessionId: Int): String {
+        var proc: Process? = null
+        return try {
+            proc = ProcessBuilder("pm", "install-commit", sessionId.toString())
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            val code = proc.waitFor()
+            if (code == 0 && out.contains("Success", ignoreCase = true)) {
+                "OK"
+            } else {
+                "ERR:${out.ifBlank { "Commit failed ($code)" }}"
+            }
+        } catch (t: Throwable) {
+            "ERR:${t.message ?: "Commit failed"}"
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) {}
+        }
+    }
+
+    override fun abandonInstallSession(sessionId: Int) {
+        try {
+            val proc = ProcessBuilder("pm", "install-abandon", sessionId.toString())
+                .redirectErrorStream(true)
+                .start()
+            proc.waitFor()
+            proc.destroy()
+        } catch (_: Throwable) {
+        }
+    }
 }

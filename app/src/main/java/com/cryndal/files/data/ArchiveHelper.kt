@@ -570,6 +570,101 @@ object ArchiveHelper {
         return TarArchiveInputStream(openCompressedStream(file, fmt))
     }
 
+    /**
+     * Replaces or adds a single entry inside a ZIP/JAR/APK container archive, preserving
+     * STORED alignment/compression method on untouched and replaced entries when STORED.
+     */
+    @Throws(IOException::class)
+    fun replaceEntryInZip(
+        archivePath: String,
+        entryFullPath: String,
+        replacementFile: File,
+        cacheDir: File
+    ) {
+        val srcResolved = PrivilegedFs.materializeForRead(archivePath, cacheDir)
+        if (!srcResolved.exists()) throw IOException("Archive not found")
+        val targetNorm = normalizeEntryPath(entryFullPath)
+        val tmpZip = File(cacheDir, "repack_${System.nanoTime()}.zip")
+        var replaced = false
+
+        try {
+            ZipFile(srcResolved).use { zf ->
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 64 * 1024)).use { zos ->
+                    val en = zf.entries()
+                    while (en.hasMoreElements()) {
+                        val orig = en.nextElement()
+                        val norm = normalizeEntryPath(orig.name)
+                        if (!orig.isDirectory && norm == targetNorm) {
+                            writeZipEntryFromFile(zos, orig.name, replacementFile, orig.method)
+                            replaced = true
+                        } else if (orig.isDirectory) {
+                            val dirEntry = ZipEntry(orig.name)
+                            zos.putNextEntry(dirEntry)
+                            zos.closeEntry()
+                        } else {
+                            val copyEntry = ZipEntry(orig.name)
+                            if (orig.method == ZipEntry.STORED) {
+                                copyEntry.method = ZipEntry.STORED
+                                copyEntry.size = orig.size
+                                copyEntry.compressedSize = orig.size
+                                copyEntry.crc = orig.crc
+                            } else {
+                                copyEntry.method = ZipEntry.DEFLATED
+                            }
+                            zos.putNextEntry(copyEntry)
+                            zf.getInputStream(orig).use { ins -> copyStream(ins, zos) }
+                            zos.closeEntry()
+                        }
+                    }
+                    if (!replaced) {
+                        writeZipEntryFromFile(zos, entryFullPath, replacementFile, ZipEntry.DEFLATED)
+                    }
+                }
+            }
+
+            val dest = File(archivePath)
+            if (dest.exists() && dest.canWrite() && !PrivilegedFs.isAndroidDataOrObb(archivePath)) {
+                FileInputStream(tmpZip).use { ins ->
+                    FileOutputStream(dest).use { out -> copyStream(ins, out) }
+                }
+            } else {
+                val ok = PrivilegedFs.writeBackFromFile(tmpZip, archivePath)
+                if (!ok) throw IOException("Permission denied updating archive")
+            }
+        } finally {
+            tmpZip.delete()
+        }
+    }
+
+    private fun writeZipEntryFromFile(
+        zos: ZipOutputStream,
+        entryName: String,
+        srcFile: File,
+        preferredMethod: Int
+    ) {
+        val entry = ZipEntry(entryName)
+        if (preferredMethod == ZipEntry.STORED) {
+            val crc = java.util.zip.CRC32()
+            val buf = ByteArray(32 * 1024)
+            FileInputStream(srcFile).use { ins ->
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    crc.update(buf, 0, n)
+                }
+            }
+            entry.method = ZipEntry.STORED
+            entry.size = srcFile.length()
+            entry.compressedSize = srcFile.length()
+            entry.crc = crc.value
+        } else {
+            entry.method = ZipEntry.DEFLATED
+        }
+        zos.putNextEntry(entry)
+        FileInputStream(srcFile).use { ins -> copyStream(ins, zos) }
+        zos.closeEntry()
+    }
+
     private fun copyStream(input: InputStream, out: OutputStream) {
         val buf = ByteArray(16 * 1024)
         while (true) {
