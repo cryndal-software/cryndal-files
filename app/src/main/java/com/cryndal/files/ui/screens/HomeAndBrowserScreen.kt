@@ -224,15 +224,7 @@ fun HomeAndBrowserScreen(
     }
 
     fun installApkFile(f: File) {
-        scope.launch {
-            viewModel.showToast("Preparing ${f.name}…")
-            when (val outcome = ApkInstaller.installPackage(ctx, f)) {
-                is InstallOutcome.Success -> viewModel.showToast(outcome.message)
-                is InstallOutcome.ConfirmationLaunched -> viewModel.showToast(outcome.message)
-                is InstallOutcome.NeedsPermission -> viewModel.showToast(outcome.message)
-                is InstallOutcome.Error -> viewModel.showToast(outcome.message)
-            }
-        }
+        com.cryndal.files.data.ApkInstallController.startInstall(ctx, f, f.name)
     }
 
     fun openFileWithIntent(f: File) {

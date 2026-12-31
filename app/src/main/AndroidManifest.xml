@@ -308,6 +308,44 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- External Open With: APK / Split APK -> Cryndal Installer -->
+        <activity-alias
+            android:name=".CryndalInstallerAlias"
+            android:targetActivity=".MainActivity"
+            android:label="@string/apk_installer_target_label"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+                <data android:mimeType="application/apks" />
+                <data android:mimeType="application/xapk" />
+                <data android:mimeType="application/apkm" />
+                <data android:mimeType="application/vnd.android.apkm" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.apk" />
+                <data android:pathPattern=".*\\.APK" />
+                <data android:pathPattern=".*\\.apks" />
+                <data android:pathPattern=".*\\.APKS" />
+                <data android:pathPattern=".*\\.xapk" />
+                <data android:pathPattern=".*\\.XAPK" />
+                <data android:pathPattern=".*\\.apkm" />
+                <data android:pathPattern=".*\\.APKM" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- External Open With: APK -> Cryndal APK Inspector -->
         <activity-alias
             android:name=".CryndalApkInspectorAlias"

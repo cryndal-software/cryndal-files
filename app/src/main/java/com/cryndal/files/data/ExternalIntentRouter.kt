@@ -26,6 +26,7 @@ enum class ExternalOpenKind {
     IMAGE,
     ARCHIVE,
     APK,
+    APK_INSTALLER,
     CODE_EDITOR,
     TEXT_EDITOR
 }
@@ -40,7 +41,7 @@ data class ExternalOpenRequest(
 /**
  * Classifies and resolves external ACTION_VIEW / ACTION_EDIT intents routed through
  * Cryndal Player, Cryndal Image, Cryndal Archive, Cryndal Code Editor,
- * Cryndal Text Editor, and Cryndal APK Inspector activity aliases.
+ * Cryndal Text Editor, Cryndal Installer, and Cryndal APK Inspector activity aliases.
  */
 object ExternalIntentRouter {
 
@@ -80,14 +81,21 @@ object ExternalIntentRouter {
                     if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
                         uri.path!!
                     } else {
-                        copyUriToCache(context, uri, displayName, kind)
+                        copyUriToCache(context, uri, displayName, kind, rawMime)
+                    }
+                }
+                ExternalOpenKind.APK_INSTALLER -> {
+                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        uri.path!!
+                    } else {
+                        copyUriToCache(context, uri, displayName, kind, rawMime)
                     }
                 }
                 ExternalOpenKind.CODE_EDITOR, ExternalOpenKind.TEXT_EDITOR -> {
                     val directPath = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
                         uri.path!!
                     } else {
-                        copyUriToCache(context, uri, displayName, kind)
+                        copyUriToCache(context, uri, displayName, kind, rawMime)
                     }
                     if (!directPath.isNullOrBlank()) {
                         CodeEditorTargetSession.put(
@@ -113,8 +121,15 @@ object ExternalIntentRouter {
 
     private fun classifyKind(alias: String, action: String?, mime: String, name: String): ExternalOpenKind? {
         return when {
+            alias.endsWith("CryndalInstallerAlias") ->
+                ExternalOpenKind.APK_INSTALLER
+
             alias.endsWith("CryndalApkInspectorAlias") ||
                 mime == "application/vnd.android.package-archive" ||
+                mime == "application/apks" ||
+                mime == "application/xapk" ||
+                mime == "application/apkm" ||
+                mime == "application/vnd.android.apkm" ||
                 FileUtils.isApkName(name) ||
                 FileUtils.ext(name) in setOf("apks", "xapk", "apkm", "aab") ->
                 ExternalOpenKind.APK
@@ -205,12 +220,31 @@ object ExternalIntentRouter {
         return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file"
     }
 
-    private fun copyUriToCache(context: Context, uri: Uri, displayName: String, kind: ExternalOpenKind): String? {
+    private fun copyUriToCache(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        kind: ExternalOpenKind,
+        rawMime: String
+    ): String? {
         return try {
-            val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            var safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            if (kind == ExternalOpenKind.APK_INSTALLER || kind == ExternalOpenKind.APK) {
+                val ext = FileUtils.ext(safeName)
+                if (ext !in setOf("apk", "apks", "xapk", "apkm", "aab")) {
+                    val inferred = when {
+                        rawMime.contains("xapk") -> "xapk"
+                        rawMime.contains("apkm") -> "apkm"
+                        rawMime.contains("apks") -> "apks"
+                        else -> "apk"
+                    }
+                    safeName = "$safeName.$inferred"
+                }
+            }
             val sub = when (kind) {
                 ExternalOpenKind.IMAGE -> "ext_images"
                 ExternalOpenKind.ARCHIVE, ExternalOpenKind.APK -> "ext_archives"
+                ExternalOpenKind.APK_INSTALLER -> "ext_installs"
                 else -> "ext_texts"
             }
             val folder = File(context.cacheDir, sub)
@@ -226,6 +260,31 @@ object ExternalIntentRouter {
                     }
                 }
             } ?: return null
+
+            // If installer file had an unknown extension that was defaulted to .apk, check if it actually contains nested .apk splits
+            if (kind == ExternalOpenKind.APK_INSTALLER && FileUtils.ext(out.name) == "apk") {
+                val isSplitZip = runCatching {
+                    java.util.zip.ZipFile(out).use { zf ->
+                        var hasManifest = false
+                        var hasApkInside = false
+                        val en = zf.entries()
+                        while (en.hasMoreElements()) {
+                            val e = en.nextElement()
+                            if (e.name == "AndroidManifest.xml") hasManifest = true
+                            if (!e.isDirectory && e.name.lowercase(Locale.US).endsWith(".apk")) hasApkInside = true
+                            if (hasManifest) break
+                        }
+                        !hasManifest && hasApkInside
+                    }
+                }.getOrDefault(false)
+                if (isSplitZip) {
+                    val renamed = File(folder, "${out.nameWithoutExtension}.apks")
+                    if (out.renameTo(renamed)) {
+                        return renamed.absolutePath
+                    }
+                }
+            }
+
             out.absolutePath
         } catch (_: Throwable) {
             null

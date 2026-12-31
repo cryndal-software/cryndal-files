@@ -20,6 +20,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -27,10 +28,12 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.cryndal.files.data.ApkInstallController
 import com.cryndal.files.data.ExternalIntentRouter
 import com.cryndal.files.data.ExternalOpenKind
 import com.cryndal.files.share.ShareIntakeHelper
 import com.cryndal.files.share.ShareQueuedItem
+import com.cryndal.files.ui.components.ApkInstallPopupDialog
 import com.cryndal.files.ui.navigation.AppRoute
 import com.cryndal.files.ui.screens.ApkViewerScreen
 import com.cryndal.files.ui.screens.AppsManagerScreen
@@ -49,6 +52,7 @@ import com.cryndal.files.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -64,6 +68,8 @@ class MainActivity : ComponentActivity() {
             val mainState by mainViewModel.state.collectAsStateWithLifecycle()
             val externalShareNonce by ShareIntakeHelper.pendingExternalNonce.collectAsStateWithLifecycle()
             val externalOpen by ExternalIntentRouter.pending.collectAsStateWithLifecycle()
+            val apkInstallState by ApkInstallController.state.collectAsStateWithLifecycle()
+            val hostCtx = LocalContext.current
 
             CryndalFilesTheme(themeMode = mainState.themeMode) {
                 val navController = rememberNavController()
@@ -80,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Auto-open Cryndal Player / Image Viewer / Archive Viewer for external ACTION_VIEW intents
+                // Auto-open Cryndal Player / Image Viewer / Archive Viewer / Installer for external ACTION_VIEW intents
                 LaunchedEffect(externalOpen?.nonce) {
                     val req = externalOpen ?: return@LaunchedEffect
                     ExternalIntentRouter.consumePending()
@@ -102,6 +108,13 @@ class MainActivity : ComponentActivity() {
                         }
                         ExternalOpenKind.APK -> navController.navigate(AppRoute.ApkViewer(req.pathOrUri, req.displayName)) {
                             launchSingleTop = true
+                        }
+                        ExternalOpenKind.APK_INSTALLER -> {
+                            ApkInstallController.startInstall(
+                                context = hostCtx,
+                                file = File(req.pathOrUri),
+                                displayName = req.displayName
+                            )
                         }
                         ExternalOpenKind.CODE_EDITOR, ExternalOpenKind.TEXT_EDITOR ->
                             navController.navigate(AppRoute.TextViewer(req.pathOrUri, req.displayName, edit = true)) {
@@ -317,6 +330,16 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+                }
+
+                apkInstallState?.let { installDialogState ->
+                    ApkInstallPopupDialog(
+                        state = installDialogState,
+                        onOpenApp = { ApkInstallController.openInstalledApp(hostCtx) },
+                        onDone = { ApkInstallController.dismiss() },
+                        onRetry = { ApkInstallController.retry(hostCtx) },
+                        onOpenPermissionSettings = { ApkInstallController.openPermissionSettings(hostCtx) }
+                    )
                 }
             }
         }

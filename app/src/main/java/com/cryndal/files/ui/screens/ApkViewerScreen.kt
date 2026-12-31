@@ -291,27 +291,8 @@ fun ApkViewerScreen(
         loading = false
     }
 
-    var installingStatus by remember { mutableStateOf<String?>(null) }
-
     fun installApk() {
-        if (installingStatus != null) return
-        installingStatus = "Preparing…"
-        scope.launch {
-            val outcome = com.cryndal.files.data.ApkInstaller.installPackage(ctx, File(path)) { msg ->
-                installingStatus = msg
-            }
-            installingStatus = null
-            when (outcome) {
-                is com.cryndal.files.data.InstallOutcome.Success ->
-                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_SHORT).show()
-                is com.cryndal.files.data.InstallOutcome.ConfirmationLaunched ->
-                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_SHORT).show()
-                is com.cryndal.files.data.InstallOutcome.NeedsPermission ->
-                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
-                is com.cryndal.files.data.InstallOutcome.Error ->
-                    Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
-            }
-        }
+        com.cryndal.files.data.ApkInstallController.startInstall(ctx, File(path), name)
     }
 
     Scaffold(
@@ -445,7 +426,7 @@ fun ApkViewerScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = installingStatus ?: if (info.installedVersion != null) "Update / Install" else "Install APK",
+                                        text = if (info.installedVersion != null) "Update / Install" else "Install APK",
                                         color = Color.White,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,

@@ -66,13 +66,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cryndal.files.R
+import com.cryndal.files.data.ApkInstallController
+import com.cryndal.files.data.ApkInstallPhase
 import com.cryndal.files.data.ApkInstaller
 import com.cryndal.files.data.DeviceApkEntry
 import com.cryndal.files.data.DeviceApkScanner
 import com.cryndal.files.data.FileProviderLite
 import com.cryndal.files.data.FileUtils
-import com.cryndal.files.data.InstallOutcome
 import com.cryndal.files.data.RootHelper
 import com.cryndal.files.share.InstalledAppEntry
 import com.cryndal.files.share.InstalledAppsHelper
@@ -126,8 +128,10 @@ fun AppsManagerScreen(
     var apkSearchQuery by remember { mutableStateOf("") }
     var apkFilterKind by remember { mutableStateOf("all") }
     var apkSortMode by remember { mutableStateOf("date") }
-    var installingApkPath by remember { mutableStateOf<String?>(null) }
-    var installStatusMessage by remember { mutableStateOf<String?>(null) }
+    val apkInstallState by ApkInstallController.state.collectAsStateWithLifecycle()
+    val installingApkPath = apkInstallState?.takeIf {
+        it.phase == ApkInstallPhase.PREPARING || it.phase == ApkInstallPhase.INSTALLING
+    }?.file?.absolutePath
 
     val installerModeLabel = remember(activeTab, installingApkPath) {
         when {
@@ -182,6 +186,12 @@ fun AppsManagerScreen(
             if (ev.success) {
                 loadApps(showSystemApps, forceRefresh = true)
             }
+        }
+    }
+
+    LaunchedEffect(apkInstallState?.phase) {
+        if (apkInstallState?.phase == ApkInstallPhase.SUCCESS) {
+            loadApps(showSystemApps, forceRefresh = true)
         }
     }
 
@@ -346,7 +356,7 @@ fun AppsManagerScreen(
                     entries = deviceApks,
                     loading = scanningApks,
                     installingPath = installingApkPath,
-                    installStatusMessage = installStatusMessage,
+                    installStatusMessage = null,
                     installerModeLabel = installerModeLabel,
                     searchQuery = apkSearchQuery,
                     onSearchQueryChange = { apkSearchQuery = it },
@@ -355,25 +365,7 @@ fun AppsManagerScreen(
                     sortMode = apkSortMode,
                     onSortModeChange = { apkSortMode = it },
                     onInstallApk = { entry ->
-                        if (installingApkPath != null) return@DeviceApksTab
-                        installingApkPath = entry.file.absolutePath
-                        installStatusMessage = "Preparing ${entry.name}…"
-                        scope.launch {
-                            val outcome = ApkInstaller.installPackage(ctx, entry.file) { msg ->
-                                installStatusMessage = msg
-                            }
-                            installingApkPath = null
-                            installStatusMessage = null
-                            when (outcome) {
-                                is InstallOutcome.Success -> {
-                                    onToast(outcome.message)
-                                    loadApps(showSystemApps, forceRefresh = true)
-                                }
-                                is InstallOutcome.ConfirmationLaunched -> onToast(outcome.message)
-                                is InstallOutcome.NeedsPermission -> onToast(outcome.message)
-                                is InstallOutcome.Error -> onToast(outcome.message)
-                            }
-                        }
+                        ApkInstallController.startInstall(ctx, entry.file, entry.name)
                     },
                     onInspectApk = { f -> onInspectApk(f) },
                     onBrowseArchive = { f -> onBrowseArchive(f) },

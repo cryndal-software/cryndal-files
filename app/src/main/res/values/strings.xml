@@ -15,4 +15,5 @@
     <string name="code_editor_target_label">Cryndal Code Editor</string>
     <string name="text_editor_target_label">Cryndal Text Editor</string>
     <string name="apk_inspector_target_label">Cryndal APK Inspector</string>
+    <string name="apk_installer_target_label">Cryndal Installer</string>
 </resources>

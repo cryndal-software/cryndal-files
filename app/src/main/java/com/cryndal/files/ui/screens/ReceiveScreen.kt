@@ -134,15 +134,7 @@ fun ReceiveScreen(
     fun openReceived(item: ReceivedShareFile) {
         val localFile = item.file
         if (localFile != null && localFile.exists() && FileUtils.isApkName(item.name)) {
-            scope.launch {
-                viewModel.showToast("Preparing ${item.name}…")
-                when (val outcome = ApkInstaller.installPackage(ctx, localFile)) {
-                    is InstallOutcome.Success -> viewModel.showToast(outcome.message)
-                    is InstallOutcome.ConfirmationLaunched -> viewModel.showToast(outcome.message)
-                    is InstallOutcome.NeedsPermission -> viewModel.showToast(outcome.message)
-                    is InstallOutcome.Error -> viewModel.showToast(outcome.message)
-                }
-            }
+            com.cryndal.files.data.ApkInstallController.startInstall(ctx, localFile, item.name)
             return
         }
         try {
