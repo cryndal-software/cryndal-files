@@ -234,10 +234,12 @@ fun FileThumbnail(
     file: File,
     size: Dp,
     reqPx: Int = 128,
+    isDirectory: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val path = file.absolutePath
-    val isImg = remember(path) { FileUtils.isImage(file) }
+    val fileName = file.name
+    val isImg = remember(path, isDirectory) { !isDirectory && FileUtils.isImageName(fileName) }
     var bitmap by remember(path) { mutableStateOf(if (isImg) ImageThumbnailCache.get(path) else null) }
 
     LaunchedEffect(path, isImg) {
@@ -250,16 +252,19 @@ fun FileThumbnail(
     if (isImg && bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(),
-            contentDescription = file.name,
+            contentDescription = fileName,
             contentScale = ContentScale.Crop,
             modifier = modifier
                 .size(size)
                 .clip(RoundedCornerShape(10.dp))
         )
     } else {
+        val iconRes = remember(fileName, isDirectory) {
+            if (isDirectory) R.drawable.ic_folder else FileUtils.iconForName(fileName)
+        }
         Image(
-            painter = painterResource(FileUtils.iconFor(file)),
-            contentDescription = file.name,
+            painter = painterResource(iconRes),
+            contentDescription = fileName,
             contentScale = ContentScale.Fit,
             modifier = modifier.size(size)
         )

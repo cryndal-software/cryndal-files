@@ -12,17 +12,18 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,18 +36,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +78,7 @@ import com.cryndal.files.share.InstalledAppEntry
 import com.cryndal.files.share.InstalledAppsHelper
 import com.cryndal.files.shizuku.ShizukuManager
 import com.cryndal.files.ui.theme.LocalCryndalColors
+import com.cryndal.files.ui.theme.SpaceGroteskFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,10 +89,9 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppsManagerSheet(
-    onDismiss: () -> Unit,
+fun AppsManagerScreen(
+    onBack: () -> Unit,
     onInspectApk: (File) -> Unit,
     onBrowseArchive: (File) -> Unit,
     onToast: (String) -> Unit
@@ -100,16 +99,21 @@ fun AppsManagerSheet(
     val ctx = LocalContext.current
     val c = LocalCryndalColors.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    BackHandler(onBack = onBack)
 
     // 0 = Installed Apps (left), 1 = APK & Splits on device (right)
     var activeTab by remember { mutableIntStateOf(0) }
 
-    // Installed Apps tab state
-    var apps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var searchQuery by remember { mutableStateOf("") }
+    // Installed Apps tab state (pre-populated from RAM cache when available)
     var showSystemApps by remember { mutableStateOf(false) }
+    var apps by remember {
+        mutableStateOf(InstalledAppsHelper.getCachedApps(false) ?: emptyList())
+    }
+    var loading by remember {
+        mutableStateOf(InstalledAppsHelper.getCachedApps(false) == null)
+    }
+    var searchQuery by remember { mutableStateOf("") }
     var sortBy by remember { mutableStateOf("name") } // "name" or "size"
     var selectedAppForAction by remember { mutableStateOf<InstalledAppEntry?>(null) }
     var extractingApp by remember { mutableStateOf<String?>(null) }
@@ -133,9 +137,18 @@ fun AppsManagerSheet(
         }
     }
 
-    fun loadApps(includeSystem: Boolean) {
-        loading = true
+    fun loadApps(includeSystem: Boolean, forceRefresh: Boolean = false) {
+        val cached = if (!forceRefresh) InstalledAppsHelper.getCachedApps(includeSystem) else null
+        if (cached != null) {
+            apps = cached
+            loading = false
+        } else {
+            loading = true
+        }
         scope.launch(Dispatchers.IO) {
+            if (cached != null && !forceRefresh) {
+                kotlinx.coroutines.delay(240L)
+            }
             val list = InstalledAppsHelper.listInstalledApps(ctx, includeSystem = includeSystem)
             withContext(Dispatchers.Main) {
                 apps = list
@@ -147,6 +160,9 @@ fun AppsManagerSheet(
     fun loadDeviceApks(forceRefresh: Boolean) {
         scanningApks = deviceApks.isEmpty() || forceRefresh
         scope.launch {
+            if (!forceRefresh && deviceApks.isNotEmpty()) {
+                kotlinx.coroutines.delay(260L)
+            }
             val list = DeviceApkScanner.scanAllApks(ctx, forceRefresh = forceRefresh)
             deviceApks = list
             scanningApks = false
@@ -164,7 +180,7 @@ fun AppsManagerSheet(
     LaunchedEffect(Unit) {
         ApkInstaller.events.collect { ev ->
             if (ev.success) {
-                loadApps(showSystemApps)
+                loadApps(showSystemApps, forceRefresh = true)
             }
         }
     }
@@ -182,147 +198,149 @@ fun AppsManagerSheet(
         res
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
+    Scaffold(
         containerColor = c.bg,
-        dragHandle = null,
-        modifier = Modifier
-            .statusBarsPadding()
-            .padding(top = 12.dp)
-            .fillMaxHeight(0.86f)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-        ) {
-            // Header
-            Row(
+        topBar = {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(c.bg)
+                    .statusBarsPadding()
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (activeTab == 0) c.blue.copy(alpha = 0.15f) else c.teal.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .height(58.dp)
+                        .padding(start = 6.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        painter = painterResource(if (activeTab == 0) R.drawable.ic_apps_w else R.drawable.ic_apk),
-                        contentDescription = "Apps",
-                        tint = if (activeTab == 0) c.blue else c.teal,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (activeTab == 0) "App Manager" else "APK & Splits",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textPrimary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        val modeColor = when (installerModeLabel) {
-                            "Root" -> c.red
-                            "Shizuku" -> c.green
-                            else -> c.blue
-                        }
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_apps_back")
+                    ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(modeColor.copy(alpha = 0.16f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .size(36.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(c.card)
+                                .border(1.dp, c.cardBorder, androidx.compose.foundation.shape.CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = installerModeLabel.uppercase(Locale.US),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = modeColor
+                            Icon(
+                                painter = painterResource(R.drawable.ic_back),
+                                contentDescription = "Back",
+                                tint = c.iconDefault,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    Text(
-                        text = if (activeTab == 0) {
-                            if (loading) "Loading installed packages..."
-                            else "${filteredApps.size} apps ${if (showSystemApps) "(including system)" else "(user apps)"}"
-                        } else {
-                            if (scanningApks) "Scanning storage for APK, APKS & Split APKs..."
-                            else "${deviceApks.size} installable packages found on phone"
-                        },
-                        fontSize = 12.sp,
-                        color = c.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (activeTab == 1) {
+                    Spacer(Modifier.width(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (activeTab == 0) "Apps" else "APK & Splits",
+                                fontFamily = SpaceGroteskFamily,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            val modeColor = when (installerModeLabel) {
+                                "Root" -> c.red
+                                "Shizuku" -> c.green
+                                else -> c.blue
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(modeColor.copy(alpha = 0.16f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = installerModeLabel.uppercase(Locale.US),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = modeColor
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (activeTab == 0) {
+                                if (loading) "Loading installed packages..."
+                                else "${filteredApps.size} apps ${if (showSystemApps) "(including system)" else "(user apps)"}"
+                            } else {
+                                if (scanningApks) "Scanning storage for APK, APKS & Split APKs..."
+                                else "${deviceApks.size} installable packages found on phone"
+                            },
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     IconButton(
-                        onClick = { loadDeviceApks(forceRefresh = true) },
+                        onClick = {
+                            if (activeTab == 1) loadDeviceApks(forceRefresh = true)
+                            else loadApps(showSystemApps, forceRefresh = true)
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("btn_refresh_device_apks")
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_refresh_w),
-                            contentDescription = "Refresh APKs",
+                            contentDescription = "Refresh",
                             tint = c.teal,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(48.dp)
+
+                // Segmented Tab Bar: Installed Apps (Left) | APK & Splits (Right)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.card)
+                        .border(1.dp, c.cardBorder, RoundedCornerShape(12.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_close_w),
-                        contentDescription = "Close",
-                        tint = c.textSecondary,
-                        modifier = Modifier.size(20.dp)
+                    AppsTabButton(
+                        label = "Installed Apps (${apps.size})",
+                        selected = activeTab == 0,
+                        accent = c.blue,
+                        onClick = { activeTab = 0 },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tab_installed_apps")
+                    )
+                    AppsTabButton(
+                        label = if (scanningApks && deviceApks.isEmpty()) "APK & Splits (…)"
+                        else "APK & Splits (${deviceApks.size})",
+                        selected = activeTab == 1,
+                        accent = c.teal,
+                        onClick = { activeTab = 1 },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tab_device_apks")
                     )
                 }
+
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider(color = c.divider)
             }
-
-            // Segmented Tab Bar: Installed Apps (Left) | APK & Splits (Right)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.card)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                AppsTabButton(
-                    label = "Installed Apps (${apps.size})",
-                    selected = activeTab == 0,
-                    accent = c.blue,
-                    onClick = { activeTab = 0 },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tab_installed_apps")
-                )
-                AppsTabButton(
-                    label = if (scanningApks && deviceApks.isEmpty()) "APK & Splits (…)"
-                    else "APK & Splits (${deviceApks.size})",
-                    selected = activeTab == 1,
-                    accent = c.teal,
-                    onClick = { activeTab = 1 },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tab_device_apks")
-                )
-            }
-
-            Spacer(Modifier.height(6.dp))
-            HorizontalDivider(color = c.divider)
-
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding()
+        ) {
             if (activeTab == 1) {
                 DeviceApksTab(
                     entries = deviceApks,
@@ -349,7 +367,7 @@ fun AppsManagerSheet(
                             when (outcome) {
                                 is InstallOutcome.Success -> {
                                     onToast(outcome.message)
-                                    loadApps(showSystemApps)
+                                    loadApps(showSystemApps, forceRefresh = true)
                                 }
                                 is InstallOutcome.ConfirmationLaunched -> onToast(outcome.message)
                                 is InstallOutcome.NeedsPermission -> onToast(outcome.message)
@@ -357,14 +375,8 @@ fun AppsManagerSheet(
                             }
                         }
                     },
-                    onInspectApk = { f ->
-                        onDismiss()
-                        onInspectApk(f)
-                    },
-                    onBrowseArchive = { f ->
-                        onDismiss()
-                        onBrowseArchive(f)
-                    },
+                    onInspectApk = { f -> onInspectApk(f) },
+                    onBrowseArchive = { f -> onBrowseArchive(f) },
                     onShareApk = { f ->
                         try {
                             val uri = FileProviderLite.uriFor(ctx, f)
@@ -395,139 +407,138 @@ fun AppsManagerSheet(
                         .weight(1f)
                 )
             } else {
-
-            // Search and filters
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search by app name or package...", fontSize = 13.sp, color = c.textSecondary) },
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_search),
-                            contentDescription = "Search",
-                            tint = c.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_close_w),
-                                    contentDescription = "Clear",
-                                    tint = c.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                // Search and filters
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search by app name or package...", fontSize = 13.sp, color = c.textSecondary) },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_search),
+                                contentDescription = "Search",
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_close_w),
+                                        contentDescription = "Clear",
+                                        tint = c.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = c.teal,
+                            unfocusedBorderColor = c.divider,
+                            focusedContainerColor = c.card,
+                            unfocusedContainerColor = c.card,
+                            focusedTextColor = c.textPrimary,
+                            unfocusedTextColor = c.textPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("apps_search_input")
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = showSystemApps,
+                            onClick = { showSystemApps = !showSystemApps },
+                            label = { Text(if (showSystemApps) "System apps: ON" else "User apps only", fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = c.teal.copy(alpha = 0.2f),
+                                selectedLabelColor = c.teal,
+                                containerColor = c.card,
+                                labelColor = c.textSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                borderColor = if (showSystemApps) c.teal else c.divider,
+                                selectedBorderColor = c.teal,
+                                enabled = true,
+                                selected = showSystemApps
+                            )
+                        )
+
+                        FilterChip(
+                            selected = sortBy == "size",
+                            onClick = { sortBy = if (sortBy == "size") "name" else "size" },
+                            label = { Text(if (sortBy == "size") "Sorted by Size" else "Sorted by Name", fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = c.blue.copy(alpha = 0.2f),
+                                selectedLabelColor = c.blue,
+                                containerColor = c.card,
+                                labelColor = c.textSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                borderColor = if (sortBy == "size") c.blue else c.divider,
+                                selectedBorderColor = c.blue,
+                                enabled = true,
+                                selected = sortBy == "size"
+                            )
+                        )
+                    }
+                }
+
+                if (loading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = c.teal, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text("Reading installed packages...", fontSize = 13.sp, color = c.textSecondary)
                         }
-                    },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = c.teal,
-                        unfocusedBorderColor = c.divider,
-                        focusedContainerColor = c.card,
-                        unfocusedContainerColor = c.card,
-                        focusedTextColor = c.textPrimary,
-                        unfocusedTextColor = c.textPrimary
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("apps_search_input")
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = showSystemApps,
-                        onClick = { showSystemApps = !showSystemApps },
-                        label = { Text(if (showSystemApps) "System apps: ON" else "User apps only", fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = c.teal.copy(alpha = 0.2f),
-                            selectedLabelColor = c.teal,
-                            containerColor = c.card,
-                            labelColor = c.textSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            borderColor = if (showSystemApps) c.teal else c.divider,
-                            selectedBorderColor = c.teal,
-                            enabled = true,
-                            selected = showSystemApps
-                        )
-                    )
-
-                    FilterChip(
-                        selected = sortBy == "size",
-                        onClick = { sortBy = if (sortBy == "size") "name" else "size" },
-                        label = { Text(if (sortBy == "size") "Sorted by Size" else "Sorted by Name", fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = c.blue.copy(alpha = 0.2f),
-                            selectedLabelColor = c.blue,
-                            containerColor = c.card,
-                            labelColor = c.textSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            borderColor = if (sortBy == "size") c.blue else c.divider,
-                            selectedBorderColor = c.blue,
-                            enabled = true,
-                            selected = sortBy == "size"
-                        )
-                    )
-                }
-            }
-
-            if (loading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = c.teal, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
-                        Spacer(Modifier.height(12.dp))
-                        Text("Reading installed packages...", fontSize = 13.sp, color = c.textSecondary)
+                    }
+                } else if (filteredApps.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("No applications found", fontSize = 14.sp, color = c.textSecondary)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredApps, key = { it.packageName }) { app ->
+                            AppListItemCard(
+                                app = app,
+                                isExtracting = extractingApp == app.packageName,
+                                onClick = { selectedAppForAction = app }
+                            )
+                        }
+                        item {
+                            Spacer(Modifier.height(16.dp))
+                        }
                     }
                 }
-            } else if (filteredApps.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("No applications found", fontSize = 14.sp, color = c.textSecondary)
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(horizontal = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(filteredApps, key = { it.packageName }) { app ->
-                        AppListItemCard(
-                            app = app,
-                            isExtracting = extractingApp == app.packageName,
-                            onClick = { selectedAppForAction = app }
-                        )
-                    }
-                    item {
-                        Spacer(Modifier.height(16.dp))
-                    }
-                }
-            }
             }
         }
     }
@@ -565,7 +576,6 @@ fun AppsManagerSheet(
             },
             onInspectApk = {
                 selectedAppForAction = null
-                onDismiss()
                 onInspectApk(File(app.baseApkPath))
             },
             onExtractApk = {
@@ -686,13 +696,14 @@ private fun AppListItemCard(
 ) {
     val ctx = LocalContext.current
     val c = LocalCryndalColors.current
-    var iconBitmap by remember(app.packageName) { mutableStateOf<Bitmap?>(null) }
+    var iconBitmap by remember(app.packageName) {
+        mutableStateOf(InstalledAppsHelper.getCachedIcon(app.packageName))
+    }
 
     LaunchedEffect(app.packageName) {
-        withContext(Dispatchers.IO) {
-            val bmp = InstalledAppsHelper.getAppIcon(ctx, app.packageName)
-            withContext(Dispatchers.Main) {
-                iconBitmap = bmp
+        if (iconBitmap == null) {
+            iconBitmap = withContext(Dispatchers.IO) {
+                InstalledAppsHelper.getAppIcon(ctx, app.packageName)
             }
         }
     }

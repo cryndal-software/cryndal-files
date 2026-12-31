@@ -23,6 +23,9 @@ sealed interface AppRoute {
     data object Receive : AppRoute
 
     @Serializable
+    data object Apps : AppRoute
+
+    @Serializable
     data class PickFiles(val preselectedJson: String = "[]") : AppRoute
 
     @Serializable

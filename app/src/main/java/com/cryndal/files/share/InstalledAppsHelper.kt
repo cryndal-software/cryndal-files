@@ -51,7 +51,19 @@ data class InstalledAppEntry(
 
 object InstalledAppsHelper {
 
-    private val iconCache = object : LruCache<String, Bitmap>(96) {}
+    private val iconCache = object : LruCache<String, Bitmap>(160) {}
+    @Volatile private var cachedUserApps: List<InstalledAppEntry>? = null
+    @Volatile private var cachedAllApps: List<InstalledAppEntry>? = null
+
+    fun getCachedApps(includeSystem: Boolean): List<InstalledAppEntry>? =
+        if (includeSystem) cachedAllApps else cachedUserApps
+
+    fun getCachedIcon(packageName: String): Bitmap? = iconCache.get(packageName)
+
+    fun invalidateAppsCache() {
+        cachedUserApps = null
+        cachedAllApps = null
+    }
 
     fun listInstalledApps(context: Context, includeSystem: Boolean = false): List<InstalledAppEntry> {
         val pm = context.packageManager
@@ -134,7 +146,9 @@ object InstalledAppsHelper {
                 )
             )
         }
-        return out.sortedBy { it.label.lowercase() }
+        val sorted = out.sortedBy { it.label.lowercase() }
+        if (includeSystem) cachedAllApps = sorted else cachedUserApps = sorted
+        return sorted
     }
 
     fun getAppIcon(context: Context, packageName: String): Bitmap? {

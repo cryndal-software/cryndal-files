@@ -12,6 +12,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,6 +33,7 @@ import com.cryndal.files.share.ShareIntakeHelper
 import com.cryndal.files.share.ShareQueuedItem
 import com.cryndal.files.ui.navigation.AppRoute
 import com.cryndal.files.ui.screens.ApkViewerScreen
+import com.cryndal.files.ui.screens.AppsManagerScreen
 import com.cryndal.files.ui.screens.AudioPlayerScreen
 import com.cryndal.files.ui.screens.HomeAndBrowserScreen
 import com.cryndal.files.ui.screens.ImageGallerySession
@@ -105,7 +112,23 @@ class MainActivity : ComponentActivity() {
 
                 NavHost(
                     navController = navController,
-                    startDestination = AppRoute.HomeBrowser
+                    startDestination = AppRoute.HomeBrowser,
+                    enterTransition = {
+                        slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { it / 4 } +
+                            fadeIn(tween(180, easing = FastOutSlowInEasing))
+                    },
+                    exitTransition = {
+                        slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { -it / 8 } +
+                            fadeOut(tween(140))
+                    },
+                    popEnterTransition = {
+                        slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 6 } +
+                            fadeIn(tween(180, easing = FastOutSlowInEasing))
+                    },
+                    popExitTransition = {
+                        slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { it / 4 } +
+                            fadeOut(tween(140))
+                    }
                 ) {
                     composable<AppRoute.HomeBrowser> {
                         HomeAndBrowserScreen(
@@ -115,6 +138,11 @@ class MainActivity : ComponentActivity() {
                             },
                             onNavigateToReceive = {
                                 navController.navigate(AppRoute.Receive)
+                            },
+                            onNavigateToApps = {
+                                navController.navigate(AppRoute.Apps) {
+                                    launchSingleTop = true
+                                }
                             },
                             onOpenText = { path, name, edit ->
                                 navController.navigate(AppRoute.TextViewer(path, name, edit))
@@ -134,6 +162,19 @@ class MainActivity : ComponentActivity() {
                             onOpenApk = { path, name ->
                                 navController.navigate(AppRoute.ApkViewer(path, name))
                             }
+                        )
+                    }
+
+                    composable<AppRoute.Apps> {
+                        AppsManagerScreen(
+                            onBack = { navController.popBackStack() },
+                            onInspectApk = { f ->
+                                navController.navigate(AppRoute.ApkViewer(f.absolutePath, f.name))
+                            },
+                            onBrowseArchive = { f ->
+                                navController.navigate(AppRoute.ZipViewer(f.absolutePath, f.name))
+                            },
+                            onToast = { msg -> mainViewModel.showToast(msg) }
                         )
                     }
 

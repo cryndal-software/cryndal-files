@@ -26,29 +26,51 @@ enum class MediaCategory(val label: String) {
     RECENT("Recent")
 }
 
+data class CategorySnapshot(
+    val files: List<File>,
+    val meta: Map<String, PrivilegedEntry>
+)
+
 object MediaCategoryScanner {
 
-    private val memoryCache = ConcurrentHashMap<MediaCategory, List<File>>()
+    private val memoryCache = ConcurrentHashMap<MediaCategory, CategorySnapshot>()
     private const val PREFS_NAME = "cryndal_category_cache"
 
-    fun getCached(context: Context, category: MediaCategory): List<File>? {
+    fun getMemoryCached(category: MediaCategory): CategorySnapshot? = memoryCache[category]
+
+    suspend fun loadCachedSnapshot(context: Context, category: MediaCategory): CategorySnapshot? {
         memoryCache[category]?.let { return it }
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString("cat_${category.name}", null) ?: return null
-        val files = raw.split("\n")
-            .filter { it.isNotBlank() }
-            .map { File(it) }
-            .filter { it.exists() }
-        if (files.isNotEmpty()) {
-            memoryCache[category] = files
-            return files
+        return withContext(Dispatchers.IO) {
+            memoryCache[category]?.let { return@withContext it }
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString("cat_${category.name}", null) ?: return@withContext null
+            val files = ArrayList<File>()
+            val meta = HashMap<String, PrivilegedEntry>()
+            for (line in raw.split('\n')) {
+                if (line.isBlank()) continue
+                val f = File(line)
+                if (f.exists() && f.isFile) {
+                    files.add(f)
+                    meta[f.absolutePath] = PrivilegedEntry(
+                        name = f.name,
+                        path = f.absolutePath,
+                        isDirectory = false,
+                        size = f.length(),
+                        lastModifiedMs = f.lastModified()
+                    )
+                }
+            }
+            if (files.isNotEmpty()) {
+                CategorySnapshot(files, meta).also { memoryCache[category] = it }
+            } else {
+                null
+            }
         }
-        return null
     }
 
-    private fun saveCache(context: Context, category: MediaCategory, files: List<File>) {
-        memoryCache[category] = files
-        val limitFiles = files.take(500)
+    private fun saveCache(context: Context, category: MediaCategory, snapshot: CategorySnapshot) {
+        memoryCache[category] = snapshot
+        val limitFiles = snapshot.files.take(500)
         val raw = limitFiles.joinToString("\n") { it.absolutePath }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -56,36 +78,50 @@ object MediaCategoryScanner {
             .apply()
     }
 
-    suspend fun scanCategory(context: Context, category: MediaCategory): List<File> = withContext(Dispatchers.IO) {
-        val result = LinkedHashSet<File>()
+    suspend fun scanCategorySnapshot(context: Context, category: MediaCategory): CategorySnapshot =
+        withContext(Dispatchers.IO) {
+            val result = LinkedHashSet<File>()
 
-        try {
-            when (category) {
-                MediaCategory.IMAGE -> queryMediaStoreImages(context, result)
-                MediaCategory.VIDEO -> queryMediaStoreVideos(context, result)
-                MediaCategory.AUDIO -> queryMediaStoreAudio(context, result)
-                MediaCategory.DOC -> queryMediaStoreDocs(context, result)
-                MediaCategory.RECENT -> queryMediaStoreRecent(context, result)
+            try {
+                when (category) {
+                    MediaCategory.IMAGE -> queryMediaStoreImages(context, result)
+                    MediaCategory.VIDEO -> queryMediaStoreVideos(context, result)
+                    MediaCategory.AUDIO -> queryMediaStoreAudio(context, result)
+                    MediaCategory.DOC -> queryMediaStoreDocs(context, result)
+                    MediaCategory.RECENT -> queryMediaStoreRecent(context, result)
+                }
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
-        }
 
-        // Also do a fast scan of standard user folders across internal storage and external SD cards
-        try {
-            supplementFileSystemScan(category, result)
-        } catch (_: Throwable) {
-        }
-
-        val sortedList = when (category) {
-            MediaCategory.RECENT -> result.filter { it.exists() && it.isFile }.sortedByDescending { it.lastModified() }.take(200)
-            else -> result.filter { it.exists() && it.isFile }.sortedWith { a, b ->
-                a.name.compareTo(b.name, ignoreCase = true)
+            // Also do a fast scan of standard user folders across internal storage and external SD cards
+            try {
+                supplementFileSystemScan(category, result)
+            } catch (_: Throwable) {
             }
+
+            val existingFiles = result.filter { it.exists() && it.isFile }
+            val sortedList = when (category) {
+                MediaCategory.RECENT -> existingFiles.sortedByDescending { it.lastModified() }.take(200)
+                else -> existingFiles.sortedWith { a, b ->
+                    a.name.compareTo(b.name, ignoreCase = true)
+                }
+            }
+
+            val meta = HashMap<String, PrivilegedEntry>(sortedList.size)
+            for (f in sortedList) {
+                meta[f.absolutePath] = PrivilegedEntry(
+                    name = f.name,
+                    path = f.absolutePath,
+                    isDirectory = false,
+                    size = f.length(),
+                    lastModifiedMs = f.lastModified()
+                )
+            }
+            CategorySnapshot(sortedList, meta).also { saveCache(context, category, it) }
         }
 
-        saveCache(context, category, sortedList)
-        sortedList
-    }
+    suspend fun scanCategory(context: Context, category: MediaCategory): List<File> =
+        scanCategorySnapshot(context, category).files
 
     @Suppress("DEPRECATION")
     private fun queryMediaStoreImages(context: Context, out: MutableSet<File>) {

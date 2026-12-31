@@ -68,16 +68,13 @@ object PrivilegedFs {
         return normal
             .filter { showHidden || !it.name.startsWith(".") }
             .map { f ->
+                val isDir = f.isDirectory
                 PrivilegedEntry(
                     name = f.name,
                     path = f.absolutePath,
-                    isDirectory = f.isDirectory,
-                    size = if (f.isDirectory) 0L else f.length(),
-                    lastModifiedMs = f.lastModified(),
-                    permissions = buildString {
-                        append(if (f.canRead()) 'r' else '-')
-                        append(if (f.canWrite()) 'w' else '-')
-                    }
+                    isDirectory = isDir,
+                    size = if (isDir) 0L else f.length(),
+                    lastModifiedMs = f.lastModified()
                 )
             }
     }

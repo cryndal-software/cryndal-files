@@ -39,10 +39,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,7 +96,8 @@ fun FileBrowserContent(
     onUnzipSelected: () -> Unit,
     onSelectAll: () -> Unit,
     onExitSelection: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false
 ) {
     val c = LocalCryndalColors.current
 
@@ -196,7 +199,18 @@ fun FileBrowserContent(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (entries.isEmpty()) {
+            if (isLoading && entries.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = c.teal,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            } else if (entries.isEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -238,12 +252,23 @@ fun FileBrowserContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(entries, key = { it.absolutePath }) { file ->
-                        val meta = entryMeta[file.absolutePath]
-                        val isDir = meta?.isDirectory ?: file.isDirectory
-                        val sizeBytes = meta?.size ?: file.length()
-                        val isSel = file.absolutePath in selectedPaths
-                        val isMedia = !isDir && (FileUtils.isImage(file) || FileUtils.isAudio(file) || FileUtils.isVideo(file))
+                    items(
+                        items = entries,
+                        key = { it.absolutePath },
+                        contentType = { if (entryMeta[it.absolutePath]?.isDirectory == true) 0 else 1 }
+                    ) { file ->
+                        val path = file.absolutePath
+                        val name = file.name
+                        val meta = entryMeta[path]
+                        val isDir = meta?.isDirectory ?: false
+                        val sizeBytes = meta?.size ?: 0L
+                        val isSel = path in selectedPaths
+                        val isMedia = remember(name, isDir) {
+                            !isDir && (FileUtils.isImageName(name) || FileUtils.isAudioName(name) || FileUtils.isVideoName(name))
+                        }
+                        val subLabel = remember(isDir, sizeBytes) {
+                            if (isDir) "Folder" else FileUtils.formatSize(sizeBytes)
+                        }
 
                         Column(
                             modifier = Modifier
@@ -267,20 +292,21 @@ fun FileBrowserContent(
                                     .size(64.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { onThumbnailClick(file) }
-                                    .testTag("grid_thumb_${file.name}"),
+                                    .testTag("grid_thumb_$name"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (isDir) {
                                     Image(
                                         painter = painterResource(R.drawable.ic_folder),
-                                        contentDescription = file.name,
+                                        contentDescription = name,
                                         modifier = Modifier.size(52.dp)
                                     )
                                 } else {
                                     FileThumbnail(
                                         file = file,
                                         size = if (isMedia) 60.dp else 52.dp,
-                                        reqPx = 160
+                                        reqPx = 160,
+                                        isDirectory = false
                                     )
                                 }
                                 if (isSel || selectionMode) {
@@ -311,7 +337,7 @@ fun FileBrowserContent(
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = file.name,
+                                text = name,
                                 fontSize = 12.sp,
                                 fontWeight = if (isMedia || isDir) FontWeight.SemiBold else FontWeight.Medium,
                                 color = c.textPrimary,
@@ -321,7 +347,7 @@ fun FileBrowserContent(
                             )
                             Spacer(Modifier.height(1.dp))
                             Text(
-                                text = if (isDir) "Folder" else FileUtils.formatSize(sizeBytes),
+                                text = subLabel,
                                 fontSize = 10.sp,
                                 color = c.textSecondary,
                                 textAlign = TextAlign.Center,
@@ -336,15 +362,34 @@ fun FileBrowserContent(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(vertical = 6.dp)
                 ) {
-                    items(entries, key = { it.absolutePath }) { file ->
-                        val meta = entryMeta[file.absolutePath]
-                        val isDir = meta?.isDirectory ?: file.isDirectory
-                        val sizeBytes = meta?.size ?: file.length()
-                        val mtime = meta?.lastModifiedMs?.takeIf { it > 0L } ?: file.lastModified()
+                    items(
+                        items = entries,
+                        key = { it.absolutePath },
+                        contentType = { if (entryMeta[it.absolutePath]?.isDirectory == true) 0 else 1 }
+                    ) { file ->
+                        val path = file.absolutePath
+                        val name = file.name
+                        val meta = entryMeta[path]
+                        val isDir = meta?.isDirectory ?: false
+                        val sizeBytes = meta?.size ?: 0L
+                        val mtime = meta?.lastModifiedMs ?: 0L
                         val perms = meta?.permissions?.takeIf { it.isNotEmpty() }
-                        val isSel = file.absolutePath in selectedPaths
-                        val isMedia = !isDir && (FileUtils.isImage(file) || FileUtils.isAudio(file) || FileUtils.isVideo(file))
-                        val extBadge = if (!isDir) FileUtils.ext(file).takeIf { it.length in 2..4 }?.uppercase() else null
+                        val isSel = path in selectedPaths
+                        val isVideo = remember(name, isDir) { !isDir && FileUtils.isVideoName(name) }
+                        val isAudio = remember(name, isDir) { !isDir && FileUtils.isAudioName(name) }
+                        val isMedia = remember(name, isDir, isVideo, isAudio) {
+                            !isDir && (FileUtils.isImageName(name) || isVideo || isAudio)
+                        }
+                        val extBadge = remember(name, isDir) {
+                            if (!isDir) FileUtils.ext(name).takeIf { it.length in 2..4 }?.uppercase() else null
+                        }
+                        val subText = remember(isDir, sizeBytes, mtime) {
+                            val dateText = if (mtime > 0L) FileUtils.formatDate(mtime) else ""
+                            buildString {
+                                append(if (isDir) "Folder" else FileUtils.formatSize(sizeBytes))
+                                if (dateText.isNotEmpty()) append("  •  $dateText")
+                            }
+                        }
 
                         Row(
                             modifier = Modifier
@@ -369,20 +414,21 @@ fun FileBrowserContent(
                                     .size(48.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { onThumbnailClick(file) }
-                                    .testTag("list_thumb_${file.name}"),
+                                    .testTag("list_thumb_$name"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (isDir) {
                                     Image(
                                         painter = painterResource(R.drawable.ic_folder),
-                                        contentDescription = file.name,
+                                        contentDescription = name,
                                         modifier = Modifier.size(42.dp)
                                     )
                                 } else {
                                     FileThumbnail(
                                         file = file,
                                         size = if (isMedia) 46.dp else 42.dp,
-                                        reqPx = 128
+                                        reqPx = 128,
+                                        isDirectory = false
                                     )
                                 }
                                 if (isSel || selectionMode) {
@@ -413,7 +459,7 @@ fun FileBrowserContent(
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = file.name,
+                                    text = name,
                                     fontSize = 14.5.sp,
                                     fontWeight = if (isMedia || isDir) FontWeight.SemiBold else FontWeight.Medium,
                                     color = c.textPrimary,
@@ -422,13 +468,8 @@ fun FileBrowserContent(
                                 )
                                 Spacer(Modifier.height(3.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val dateText = if (mtime > 0L) FileUtils.formatDate(mtime) else ""
-                                    val sub = buildString {
-                                        append(if (isDir) "Folder" else FileUtils.formatSize(sizeBytes))
-                                        if (dateText.isNotEmpty()) append("  •  $dateText")
-                                    }
                                     Text(
-                                        text = sub,
+                                        text = subText,
                                         fontSize = 11.sp,
                                         color = c.textSecondary,
                                         maxLines = 1,
@@ -463,8 +504,8 @@ fun FileBrowserContent(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
-                            } else if (extBadge != null && (FileUtils.isVideo(file) || FileUtils.isAudio(file))) {
-                                val badgeColor = if (FileUtils.isVideo(file)) c.red else c.orange
+                            } else if (extBadge != null && (isVideo || isAudio)) {
+                                val badgeColor = if (isVideo) c.red else c.orange
                                 Box(
                                     modifier = Modifier
                                         .padding(start = 8.dp)

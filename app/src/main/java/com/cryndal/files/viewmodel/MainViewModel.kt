@@ -34,10 +34,13 @@ import com.cryndal.files.data.UpdateInfo
 import com.cryndal.files.service.FileTaskManager
 import com.cryndal.files.shizuku.ShizukuManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -64,6 +67,19 @@ data class HomeStats(
     val homeFolderCount: Int = 0
 )
 
+data class BrowserPageState(
+    val transitionKey: String = "DIR:",
+    val dirPath: String = "",
+    val depth: Int = 0,
+    val categoryMode: MediaCategory? = null,
+    val searchMode: Boolean = false,
+    val searchBannerText: String = "",
+    val entries: List<File> = emptyList(),
+    val entryMeta: Map<String, PrivilegedEntry> = emptyMap(),
+    val privilegedAccessHint: String? = null,
+    val isLoading: Boolean = false
+)
+
 data class MainUiState(
     val homeMode: Boolean = true,
     val categoryMode: MediaCategory? = null,
@@ -71,6 +87,7 @@ data class MainUiState(
     val homeDir: File = FileUtils.defaultHomeDir(),
     val entries: List<File> = emptyList(),
     val entryMeta: Map<String, PrivilegedEntry> = emptyMap(),
+    val browserPage: BrowserPageState = BrowserPageState(),
     val selectedPaths: Set<String> = emptySet(),
     val selectionMode: Boolean = false,
     val searchMode: Boolean = false,
@@ -108,6 +125,21 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    private data class DirCacheKey(
+        val path: String,
+        val sortMode: Int,
+        val sortAsc: Boolean,
+        val showHidden: Boolean
+    )
+
+    private data class CachedDirSnapshot(
+        val entries: List<File>,
+        val entryMeta: Map<String, PrivilegedEntry>,
+        val mountInfo: MountInfo?,
+        val privilegedAccessHint: String?,
+        val sub: String
+    )
+
     private val ctx: Context get() = getApplication()
     private val prefs = ctx.getSharedPreferences("files", Context.MODE_PRIVATE)
     private val rootPrefs = ctx.getSharedPreferences("cryndal_files", Context.MODE_PRIVATE)
@@ -132,6 +164,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     private var lastSearchResults: List<File> = emptyList()
+    private val dirSnapshotCache = object : LinkedHashMap<DirCacheKey, CachedDirSnapshot>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DirCacheKey, CachedDirSnapshot>?): Boolean = size > 40
+    }
+    private var dirLoadJob: Job? = null
+    private var categoryLoadJob: Job? = null
+    private var homeStatsJob: Job? = null
+    @Volatile private var lastHomeStatsRefreshMs: Long = 0L
 
     init {
         Dbg.init(ctx)
@@ -154,6 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             FileTaskManager.events.collect { ev ->
+                invalidateDirCache()
                 showToast(ev.message)
                 if (ev.openDirAfter != null && ev.success) {
                     loadDir(ev.openDirAfter)
@@ -199,7 +239,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state.update { it.copy(hasAccess = access) }
         if (access) {
-            if (_state.value.homeMode) refreshHomeStats()
+            if (_state.value.homeMode) refreshHomeStats(force = false, settleDelayMs = 0L)
             else refreshCurrentDir()
         }
     }
@@ -292,8 +332,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showHome() {
-        _state.update {
-            it.copy(
+        dirLoadJob?.cancel()
+        categoryLoadJob?.cancel()
+        _state.update { st ->
+            st.copy(
                 homeMode = true,
                 categoryMode = null,
                 selectionMode = false,
@@ -303,10 +345,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mountInfo = null,
                 privilegedAccessHint = null,
                 topTitle = "Home",
+                topSub = "${st.homeStats.homeFolderCount} folders",
                 crumbTitle = "Home"
             )
         }
-        refreshHomeStats()
+        refreshHomeStats(force = false, settleDelayMs = 320L)
     }
 
     fun openRootDir() {
@@ -314,34 +357,133 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openCategory(category: MediaCategory) {
-        val cached = MediaCategoryScanner.getCached(ctx, category)
-        _state.update {
-            it.copy(
-                homeMode = false,
+        dirLoadJob?.cancel()
+        categoryLoadJob?.cancel()
+
+        val memSnap = MediaCategoryScanner.getMemoryCached(category)
+        if (memSnap != null) {
+            val stNow = _state.value
+            val sorted = sortEntries(memSnap.files, memSnap.meta, stNow.sortMode, stNow.sortAsc)
+            val page = BrowserPageState(
+                transitionKey = "CAT:${category.name}",
+                dirPath = "CAT:${category.name}",
+                depth = 1,
                 categoryMode = category,
                 searchMode = false,
-                searchBannerText = "",
-                selectionMode = false,
-                selectedPaths = emptySet(),
-                entries = cached ?: emptyList(),
-                topTitle = category.label,
-                topSub = if (cached != null) "${cached.size} items" else "Scanning all storage...",
-                crumbTitle = "Categories > ${category.label}",
-                mountInfo = null,
-                privilegedAccessHint = null
+                entries = sorted,
+                entryMeta = memSnap.meta,
+                isLoading = false
             )
-        }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            val scanned = MediaCategoryScanner.scanCategory(ctx, category)
-            withContext(Dispatchers.Main) {
-                if (_state.value.categoryMode == category) {
-                    _state.update {
-                        it.copy(
-                            entries = scanned,
-                            topSub = "${scanned.size} items"
+            _state.update {
+                it.copy(
+                    homeMode = false,
+                    categoryMode = category,
+                    searchMode = false,
+                    searchBannerText = "",
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                    entries = sorted,
+                    entryMeta = memSnap.meta,
+                    browserPage = page,
+                    topTitle = category.label,
+                    topSub = "${sorted.size} items",
+                    crumbTitle = "Categories > ${category.label}",
+                    mountInfo = null,
+                    privilegedAccessHint = null
+                )
+            }
+            categoryLoadJob = viewModelScope.launch(Dispatchers.IO) {
+                delay(280L)
+                if (!isActive) return@launch
+                val scanned = MediaCategoryScanner.scanCategorySnapshot(ctx, category)
+                if (!isActive) return@launch
+                val cur = _state.value
+                if (cur.homeMode || cur.categoryMode != category) return@launch
+                val rescanned = sortEntries(scanned.files, scanned.meta, cur.sortMode, cur.sortAsc)
+                val samePaths = rescanned.size == cur.entries.size &&
+                    rescanned.indices.all { idx -> rescanned[idx].absolutePath == cur.entries[idx].absolutePath }
+                if (!samePaths) {
+                    val updatedPage = cur.browserPage.copy(
+                        entries = rescanned,
+                        entryMeta = scanned.meta,
+                        isLoading = false
+                    )
+                    _state.update { latest ->
+                        if (latest.homeMode || latest.categoryMode != category) latest
+                        else latest.copy(
+                            entries = rescanned,
+                            entryMeta = scanned.meta,
+                            browserPage = updatedPage,
+                            topSub = "${rescanned.size} items"
                         )
                     }
+                }
+            }
+            return
+        }
+
+        // Cold open: load persisted cache on IO first (~2-4ms) so Main thread never blocks,
+        // wait until slide finishes, then run live MediaStore/storage scan cleanly.
+        categoryLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val cachedSnap = MediaCategoryScanner.loadCachedSnapshot(ctx, category)
+            if (!isActive) return@launch
+            val stNow = _state.value
+            val initialFiles = cachedSnap?.files ?: emptyList()
+            val initialMeta = cachedSnap?.meta ?: emptyMap()
+            val sortedInitial = sortEntries(initialFiles, initialMeta, stNow.sortMode, stNow.sortAsc)
+            val initialPage = BrowserPageState(
+                transitionKey = "CAT:${category.name}",
+                dirPath = "CAT:${category.name}",
+                depth = 1,
+                categoryMode = category,
+                searchMode = false,
+                entries = sortedInitial,
+                entryMeta = initialMeta,
+                isLoading = cachedSnap == null
+            )
+            _state.update {
+                it.copy(
+                    homeMode = false,
+                    categoryMode = category,
+                    searchMode = false,
+                    searchBannerText = "",
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                    entries = sortedInitial,
+                    entryMeta = initialMeta,
+                    browserPage = initialPage,
+                    topTitle = category.label,
+                    topSub = if (cachedSnap != null) "${sortedInitial.size} items" else "Scanning storage...",
+                    crumbTitle = "Categories > ${category.label}",
+                    mountInfo = null,
+                    privilegedAccessHint = null
+                )
+            }
+
+            delay(280L)
+            if (!isActive) return@launch
+            val scanned = MediaCategoryScanner.scanCategorySnapshot(ctx, category)
+            if (!isActive) return@launch
+            val cur = _state.value
+            if (cur.homeMode || cur.categoryMode != category) return@launch
+            val rescanned = sortEntries(scanned.files, scanned.meta, cur.sortMode, cur.sortAsc)
+            val samePaths = !cur.browserPage.isLoading &&
+                rescanned.size == cur.entries.size &&
+                rescanned.indices.all { idx -> rescanned[idx].absolutePath == cur.entries[idx].absolutePath }
+            if (!samePaths) {
+                val updatedPage = cur.browserPage.copy(
+                    entries = rescanned,
+                    entryMeta = scanned.meta,
+                    isLoading = false
+                )
+                _state.update { latest ->
+                    if (latest.homeMode || latest.categoryMode != category) latest
+                    else latest.copy(
+                        entries = rescanned,
+                        entryMeta = scanned.meta,
+                        browserPage = updatedPage,
+                        topSub = "${rescanned.size} items"
+                    )
                 }
             }
         }
@@ -374,33 +516,239 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadDir(dir: File) {
-        val path = dir.absolutePath
-        val metaDir = _state.value.entryMeta[path]?.isDirectory == true
-        val isPrivilegedDir = PrivilegedFs.isAndroidDataOrObb(path) || RootHelper.isSystemPath(path)
-        val target = when {
-            isPrivilegedDir || metaDir -> dir
-            !dir.exists() -> {
-                showToast("Folder not found")
-                homeDir
-            }
-            !dir.isDirectory -> dir.parentFile ?: homeDir
-            else -> dir
-        }
-        prefs.edit().putString("lastDir", target.absolutePath).apply()
-        _state.update {
-            it.copy(
-                homeMode = false,
+        dirLoadJob?.cancel()
+        categoryLoadJob?.cancel()
+
+        val initialState = _state.value
+        val reqPath = dir.absolutePath
+        val cacheKey = DirCacheKey(reqPath, initialState.sortMode, initialState.sortAsc, initialState.showHidden)
+        val cached = synchronized(dirSnapshotCache) { dirSnapshotCache[cacheKey] }
+
+        if (cached != null) {
+            prefs.edit().putString("lastDir", reqPath).apply()
+            val page = BrowserPageState(
+                transitionKey = "DIR:$reqPath",
+                dirPath = reqPath,
+                depth = reqPath.count { it == '/' },
                 categoryMode = null,
-                currentDir = target,
                 searchMode = false,
-                searchBannerText = "",
-                selectionMode = false,
-                selectedPaths = emptySet(),
-                topTitle = target.name.ifEmpty { "/" },
-                crumbTitle = target.absolutePath
+                entries = cached.entries,
+                entryMeta = cached.entryMeta,
+                privilegedAccessHint = cached.privilegedAccessHint,
+                isLoading = false
             )
+            _state.update {
+                it.copy(
+                    homeMode = false,
+                    categoryMode = null,
+                    currentDir = dir,
+                    searchMode = false,
+                    searchBannerText = "",
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                    entries = cached.entries,
+                    entryMeta = cached.entryMeta,
+                    mountInfo = cached.mountInfo,
+                    privilegedAccessHint = cached.privilegedAccessHint,
+                    browserPage = page,
+                    topTitle = dir.name.ifEmpty { "/" },
+                    topSub = cached.sub,
+                    crumbTitle = reqPath
+                )
+            }
+            // Refresh silently in background AFTER slide transition settles
+            dirLoadJob = viewModelScope.launch(Dispatchers.IO) {
+                delay(240L)
+                if (!isActive) return@launch
+                val cur = _state.value
+                if (cur.homeMode || cur.searchMode || cur.categoryMode != null || cur.currentDir.absolutePath != reqPath) {
+                    return@launch
+                }
+                val fresh = readDirectorySnapshot(dir, cur.sortMode, cur.sortAsc, cur.showHidden, toastOnError = false)
+                    ?: return@launch
+                val changed = fresh.entries.size != cached.entries.size ||
+                    fresh.privilegedAccessHint != cached.privilegedAccessHint ||
+                    fresh.entries.indices.any { idx -> fresh.entries[idx].absolutePath != cached.entries[idx].absolutePath } ||
+                    fresh.sub != cached.sub
+                if (changed && isActive) {
+                    val keyNow = DirCacheKey(reqPath, cur.sortMode, cur.sortAsc, cur.showHidden)
+                    synchronized(dirSnapshotCache) { dirSnapshotCache[keyNow] = fresh }
+                    _state.update { latest ->
+                        if (latest.homeMode || latest.searchMode || latest.categoryMode != null || latest.currentDir.absolutePath != reqPath) {
+                            latest
+                        } else {
+                            latest.copy(
+                                entries = fresh.entries,
+                                entryMeta = fresh.entryMeta,
+                                mountInfo = fresh.mountInfo,
+                                privilegedAccessHint = fresh.privilegedAccessHint,
+                                browserPage = latest.browserPage.copy(
+                                    entries = fresh.entries,
+                                    entryMeta = fresh.entryMeta,
+                                    privilegedAccessHint = fresh.privilegedAccessHint,
+                                    isLoading = false
+                                ),
+                                topSub = fresh.sub
+                            )
+                        }
+                    }
+                }
+            }
+            return
         }
-        refreshCurrentDir()
+
+        // Uncached folder: resolve on IO first (usually 2-12ms) so transition starts with
+        // real items on frame 1; only show loading state if slow (>95ms).
+        dirLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val path = dir.absolutePath
+            val metaDir = initialState.entryMeta[path]?.isDirectory == true
+            val isPrivilegedDir = PrivilegedFs.isAndroidDataOrObb(path) || RootHelper.isSystemPath(path)
+            val target = when {
+                isPrivilegedDir || metaDir -> dir
+                !dir.exists() -> {
+                    withContext(Dispatchers.Main) { showToast("Folder not found") }
+                    homeDir
+                }
+                !dir.isDirectory -> dir.parentFile ?: homeDir
+                else -> dir
+            }
+            val targetPath = target.absolutePath
+            prefs.edit().putString("lastDir", targetPath).apply()
+
+            val slowFallbackJob = launch {
+                delay(95L)
+                if (!isActive) return@launch
+                val loadingPage = BrowserPageState(
+                    transitionKey = "DIR:$targetPath",
+                    dirPath = targetPath,
+                    depth = targetPath.count { it == '/' },
+                    categoryMode = null,
+                    searchMode = false,
+                    entries = emptyList(),
+                    entryMeta = emptyMap(),
+                    privilegedAccessHint = null,
+                    isLoading = true
+                )
+                _state.update {
+                    it.copy(
+                        homeMode = false,
+                        categoryMode = null,
+                        currentDir = target,
+                        searchMode = false,
+                        searchBannerText = "",
+                        selectionMode = false,
+                        selectedPaths = emptySet(),
+                        entries = emptyList(),
+                        entryMeta = emptyMap(),
+                        mountInfo = null,
+                        privilegedAccessHint = null,
+                        browserPage = loadingPage,
+                        topTitle = target.name.ifEmpty { "/" },
+                        topSub = "Loading…",
+                        crumbTitle = targetPath
+                    )
+                }
+            }
+
+            val stCur = _state.value
+            val snap = readDirectorySnapshot(target, stCur.sortMode, stCur.sortAsc, stCur.showHidden, toastOnError = true)
+            slowFallbackJob.cancel()
+            if (!isActive || snap == null) return@launch
+
+            val keyNow = DirCacheKey(targetPath, stCur.sortMode, stCur.sortAsc, stCur.showHidden)
+            synchronized(dirSnapshotCache) { dirSnapshotCache[keyNow] = snap }
+
+            val readyPage = BrowserPageState(
+                transitionKey = "DIR:$targetPath",
+                dirPath = targetPath,
+                depth = targetPath.count { it == '/' },
+                categoryMode = null,
+                searchMode = false,
+                entries = snap.entries,
+                entryMeta = snap.entryMeta,
+                privilegedAccessHint = snap.privilegedAccessHint,
+                isLoading = false
+            )
+            _state.update {
+                it.copy(
+                    homeMode = false,
+                    categoryMode = null,
+                    currentDir = target,
+                    searchMode = false,
+                    searchBannerText = "",
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                    entries = snap.entries,
+                    entryMeta = snap.entryMeta,
+                    mountInfo = snap.mountInfo,
+                    privilegedAccessHint = snap.privilegedAccessHint,
+                    browserPage = readyPage,
+                    topTitle = target.name.ifEmpty { "/" },
+                    topSub = snap.sub,
+                    crumbTitle = targetPath
+                )
+            }
+        }
+    }
+
+    private suspend fun readDirectorySnapshot(
+        dir: File,
+        sortMode: Int,
+        sortAsc: Boolean,
+        showHidden: Boolean,
+        toastOnError: Boolean
+    ): CachedDirSnapshot? {
+        val curPath = dir.absolutePath
+        val needMount = RootHelper.isSystemPath(curPath) || PrivilegedFs.isAndroidDataOrObb(curPath)
+        val mount = if (needMount) RootHelper.getMountInfo(curPath) else null
+
+        val metaMap = HashMap<String, PrivilegedEntry>()
+        val list: List<File>
+        var hint: String? = null
+
+        val privEntries = PrivilegedFs.listEntries(dir, showHidden)
+        if (privEntries == null) {
+            if (PrivilegedFs.isAndroidDataOrObb(curPath)) {
+                hint = "Android blocks direct access to Android/data & obb. Connect Shizuku or enable Root."
+            } else if (RootHelper.isSystemPath(curPath)) {
+                hint = "Root access needed to read system folder."
+            } else if (toastOnError) {
+                val msg = if (checkAccess()) "This folder cannot be read"
+                else "Storage permission needed — grant 'All files access' in Settings"
+                withContext(Dispatchers.Main) { showToast(msg) }
+            }
+            list = emptyList()
+        } else {
+            for (pe in privEntries) {
+                metaMap[pe.path] = pe
+            }
+            list = privEntries.map { File(it.path) }
+            if (PrivilegedFs.isAndroidDataOrObb(curPath) &&
+                !ShizukuManager.isReady() &&
+                !RootHelper.isRootActive() &&
+                list.size <= 1
+            ) {
+                hint = "Scoped storage hides other apps' data. Connect Shizuku or Root to browse all folders."
+            }
+        }
+
+        val sorted = sortEntries(list, metaMap, sortMode, sortAsc)
+        val folderCount = list.count { metaMap[it.absolutePath]?.isDirectory ?: false }
+        val sub = "$folderCount folders"
+        return CachedDirSnapshot(sorted, metaMap, mount, hint, sub)
+    }
+
+    private fun invalidateDirCache(path: String? = null) {
+        synchronized(dirSnapshotCache) {
+            if (path == null) {
+                dirSnapshotCache.clear()
+            } else {
+                val it = dirSnapshotCache.entries.iterator()
+                while (it.hasNext()) {
+                    if (it.next().key.path == path) it.remove()
+                }
+            }
+        }
     }
 
     fun goUp(): Boolean {
@@ -456,72 +804,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshCurrentDir() {
         val st = _state.value
         if (st.homeMode) {
-            refreshHomeStats()
+            refreshHomeStats(force = true, settleDelayMs = 0L)
             return
         }
         if (st.categoryMode != null) {
             openCategory(st.categoryMode)
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val curPath = st.currentDir.absolutePath
-            val mount = RootHelper.getMountInfo(curPath)
-
-            val metaMap = HashMap<String, PrivilegedEntry>()
-            val list: List<File>
-            var hint: String? = null
-
-            if (st.searchMode) {
-                list = lastSearchResults
-            } else {
-                val privEntries = PrivilegedFs.listEntries(st.currentDir, st.showHidden)
-                if (privEntries == null) {
-                    if (PrivilegedFs.isAndroidDataOrObb(curPath)) {
-                        hint = "Android blocks direct access to Android/data & obb. Connect Shizuku or enable Root."
-                    } else if (RootHelper.isSystemPath(curPath)) {
-                        hint = "Root access needed to read system folder."
-                    } else {
-                        val msg = if (checkAccess()) "This folder cannot be read"
-                        else "Storage permission needed — grant 'All files access' in Settings"
-                        withContext(Dispatchers.Main) { showToast(msg) }
-                    }
-                    list = emptyList()
-                } else {
-                    for (pe in privEntries) {
-                        metaMap[pe.path] = pe
-                    }
-                    list = privEntries.map { File(it.path) }
-                    if (PrivilegedFs.isAndroidDataOrObb(curPath) &&
-                        !ShizukuManager.isReady() &&
-                        !RootHelper.isRootActive() &&
-                        list.size <= 1
-                    ) {
-                        hint = "Scoped storage hides other apps' data. Connect Shizuku or Root to browse all folders."
-                    }
+        if (st.searchMode) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val cur = _state.value
+                val metaMap = HashMap<String, PrivilegedEntry>(lastSearchResults.size)
+                for (f in lastSearchResults) {
+                    val isDir = f.isDirectory
+                    metaMap[f.absolutePath] = PrivilegedEntry(
+                        name = f.name,
+                        path = f.absolutePath,
+                        isDirectory = isDir,
+                        size = if (isDir) 0L else f.length(),
+                        lastModifiedMs = f.lastModified()
+                    )
+                }
+                val sorted = sortEntries(lastSearchResults, metaMap, cur.sortMode, cur.sortAsc)
+                val sub = "${sorted.size} results"
+                _state.update { latest ->
+                    if (!latest.searchMode) latest
+                    else latest.copy(
+                        entries = sorted,
+                        entryMeta = metaMap,
+                        browserPage = latest.browserPage.copy(entries = sorted, entryMeta = metaMap, isLoading = false),
+                        topSub = sub
+                    )
                 }
             }
+            return
+        }
 
-            val sorted = sortEntries(list, metaMap, st.sortMode, st.sortAsc)
-            val folderCount = if (st.searchMode) {
-                sorted.size
-            } else {
-                list.count { metaMap[it.absolutePath]?.isDirectory ?: it.isDirectory }
-            }
-            val sub = if (st.searchMode) "${sorted.size} results" else "$folderCount folders"
-            _state.update {
-                it.copy(
-                    entries = sorted,
-                    entryMeta = metaMap,
-                    mountInfo = mount,
-                    privilegedAccessHint = hint,
-                    topSub = sub
-                )
+        val target = st.currentDir
+        val targetPath = target.absolutePath
+        invalidateDirCache(targetPath)
+        dirLoadJob?.cancel()
+        dirLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val cur = _state.value
+            val snap = readDirectorySnapshot(target, cur.sortMode, cur.sortAsc, cur.showHidden, toastOnError = true)
+                ?: return@launch
+            val keyNow = DirCacheKey(targetPath, cur.sortMode, cur.sortAsc, cur.showHidden)
+            synchronized(dirSnapshotCache) { dirSnapshotCache[keyNow] = snap }
+            _state.update { latest ->
+                if (latest.homeMode || latest.searchMode || latest.categoryMode != null || latest.currentDir.absolutePath != targetPath) {
+                    latest
+                } else {
+                    latest.copy(
+                        entries = snap.entries,
+                        entryMeta = snap.entryMeta,
+                        mountInfo = snap.mountInfo,
+                        privilegedAccessHint = snap.privilegedAccessHint,
+                        browserPage = latest.browserPage.copy(
+                            entries = snap.entries,
+                            entryMeta = snap.entryMeta,
+                            privilegedAccessHint = snap.privilegedAccessHint,
+                            isLoading = false
+                        ),
+                        topSub = snap.sub
+                    )
+                }
             }
         }
     }
 
-    fun refreshHomeStats() {
-        viewModelScope.launch(Dispatchers.IO) {
+    fun refreshHomeStats(force: Boolean = true, settleDelayMs: Long = 0L) {
+        val now = System.currentTimeMillis()
+        if (!force && lastHomeStatsRefreshMs > 0L && (now - lastHomeStatsRefreshMs) < 20_000L) {
+            return
+        }
+        homeStatsJob?.cancel()
+        homeStatsJob = viewModelScope.launch(Dispatchers.IO) {
+            if (settleDelayMs > 0L) {
+                delay(settleDelayMs)
+                if (!isActive) return@launch
+            }
             var internalRatio = 0f
             val internalSub = try {
                 val st = StatFs(homeDir.absolutePath)
@@ -565,6 +926,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fun fmt(pair: LongArray): String =
                 if (pair[0] == 0L) "N/A" else "${FileUtils.formatSize(pair[1])} | ${pair[0]}"
 
+            if (!isActive) return@launch
+            lastHomeStatsRefreshMs = System.currentTimeMillis()
             _state.update { st ->
                 val stats = HomeStats(
                     internalSub = internalSub,
@@ -591,27 +954,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showRecent() {
+        dirLoadJob?.cancel()
+        categoryLoadJob?.cancel()
         _state.update { it.copy(busyMessage = "Loading recent...") }
         viewModelScope.launch(Dispatchers.IO) {
             val res = ArrayList<File>()
             collectRecent(homeDir, System.currentTimeMillis() - 7L * 24 * 3600 * 1000, res, 0)
             lastSearchResults = res
-            val sorted = sortEntries(res, emptyMap(), _state.value.sortMode, _state.value.sortAsc)
+            val metaMap = HashMap<String, PrivilegedEntry>(res.size)
+            for (f in res) {
+                metaMap[f.absolutePath] = PrivilegedEntry(
+                    name = f.name,
+                    path = f.absolutePath,
+                    isDirectory = false,
+                    size = f.length(),
+                    lastModifiedMs = f.lastModified()
+                )
+            }
+            val sorted = sortEntries(res, metaMap, _state.value.sortMode, _state.value.sortAsc)
+            val page = BrowserPageState(
+                transitionKey = "RECENT",
+                dirPath = "RECENT",
+                depth = 1,
+                categoryMode = null,
+                searchMode = true,
+                searchBannerText = "Recent — ${res.size} results",
+                entries = sorted,
+                entryMeta = metaMap,
+                isLoading = false
+            )
             _state.update {
                 it.copy(
                     busyMessage = null,
                     homeMode = false,
+                    categoryMode = null,
                     searchMode = true,
                     selectionMode = false,
                     selectedPaths = emptySet(),
-                    entryMeta = emptyMap(),
+                    entryMeta = metaMap,
                     privilegedAccessHint = null,
                     mountInfo = null,
                     searchBannerText = "Recent — ${res.size} results",
                     topTitle = "Recent",
                     topSub = "${res.size} files",
                     crumbTitle = "Recent",
-                    entries = sorted
+                    entries = sorted,
+                    browserPage = page
                 )
             }
         }
@@ -619,27 +1007,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun doSearch(query: String) {
         if (query.isBlank()) return
+        dirLoadJob?.cancel()
+        categoryLoadJob?.cancel()
         val root = if (_state.value.homeMode) homeDir else _state.value.currentDir
         _state.update { it.copy(busyMessage = "Searching...") }
         viewModelScope.launch(Dispatchers.IO) {
             val res = ArrayList<File>()
             findFiles(root, query.lowercase(Locale.US), res, 0)
             lastSearchResults = res
-            val sorted = sortEntries(res, emptyMap(), _state.value.sortMode, _state.value.sortAsc)
+            val metaMap = HashMap<String, PrivilegedEntry>(res.size)
+            for (f in res) {
+                val isDir = f.isDirectory
+                metaMap[f.absolutePath] = PrivilegedEntry(
+                    name = f.name,
+                    path = f.absolutePath,
+                    isDirectory = isDir,
+                    size = if (isDir) 0L else f.length(),
+                    lastModifiedMs = f.lastModified()
+                )
+            }
+            val sorted = sortEntries(res, metaMap, _state.value.sortMode, _state.value.sortAsc)
+            val banner = "\"$query\" — ${res.size} results"
+            val page = BrowserPageState(
+                transitionKey = "SEARCH:$query",
+                dirPath = root.absolutePath,
+                depth = root.absolutePath.count { it == '/' } + 1,
+                categoryMode = null,
+                searchMode = true,
+                searchBannerText = banner,
+                entries = sorted,
+                entryMeta = metaMap,
+                isLoading = false
+            )
             _state.update {
                 it.copy(
                     busyMessage = null,
                     homeMode = false,
+                    categoryMode = null,
                     searchMode = true,
                     selectionMode = false,
                     selectedPaths = emptySet(),
-                    entryMeta = emptyMap(),
+                    entryMeta = metaMap,
                     privilegedAccessHint = null,
-                    searchBannerText = "\"$query\" — ${res.size} results",
+                    searchBannerText = banner,
                     topTitle = "Search",
                     topSub = "${res.size} results",
                     crumbTitle = "Search",
-                    entries = sorted
+                    entries = sorted,
+                    browserPage = page
                 )
             }
         }
@@ -656,7 +1071,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 crumbTitle = if (st.homeMode) "Home" else st.currentDir.absolutePath
             )
         }
-        refreshCurrentDir()
+        if (st.homeMode) {
+            showHome()
+        } else {
+            loadDir(st.currentDir)
+        }
     }
 
     // ---------- Selection & Clipboard ----------
@@ -746,6 +1165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             for (f in files) {
                 if (!PrivilegedFs.deletePath(f.absolutePath)) fail++
             }
+            invalidateDirCache()
             val msg = if (fail == 0) "Deleted" else "$fail items could not be deleted"
             _state.update {
                 it.copy(
@@ -769,6 +1189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val ok = PrivilegedFs.renamePath(file.absolutePath, dst.absolutePath)
+            if (ok) invalidateDirCache(parentPath)
             withContext(Dispatchers.Main) {
                 if (ok) {
                     exitSelection()
@@ -792,11 +1213,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         exitSelection()
+        invalidateDirCache(baseDir.absolutePath)
         FileTaskManager.startCompress(ctx, files, out)
     }
 
     fun extractZip(zip: File, outDir: File, openAfter: Boolean = false) {
         exitSelection()
+        invalidateDirCache(outDir.parentFile?.absolutePath)
         FileTaskManager.startExtract(ctx, zip, outDir, openAfter = openAfter)
     }
 
@@ -810,9 +1233,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val ok = PrivilegedFs.mkdirs(d.absolutePath)
+            if (ok) invalidateDirCache(base.absolutePath)
             withContext(Dispatchers.Main) {
                 if (ok) {
-                    if (_state.value.homeMode) refreshHomeStats() else refreshCurrentDir()
+                    if (_state.value.homeMode) refreshHomeStats(force = true) else refreshCurrentDir()
                     showToast("Folder created")
                 } else {
                     showToast("Could not create (check R/W permission)")
@@ -831,9 +1255,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val ok = PrivilegedFs.createNewFile(f.absolutePath)
+            if (ok) invalidateDirCache(base.absolutePath)
             withContext(Dispatchers.Main) {
                 if (ok) {
-                    if (_state.value.homeMode) refreshHomeStats() else refreshCurrentDir()
+                    if (_state.value.homeMode) refreshHomeStats(force = true) else refreshCurrentDir()
                     showToast("File created")
                 } else {
                     showToast("Could not create (check R/W permission)")
@@ -851,22 +1276,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast(if (next) "Grid view" else "List view")
         if (_state.value.homeMode && openHomeIfInHome) {
             openDir(homeDir)
-        } else {
-            refreshCurrentDir()
         }
     }
 
     fun setSortMode(mode: Int) {
         prefs.edit().putInt("sortMode", mode).apply()
         _state.update { it.copy(sortMode = mode) }
-        refreshCurrentDir()
+        resortCurrentEntries(mode, _state.value.sortAsc)
     }
 
     fun toggleSortOrder() {
         val next = !_state.value.sortAsc
         prefs.edit().putBoolean("sortAsc", next).apply()
         _state.update { it.copy(sortAsc = next) }
-        refreshCurrentDir()
+        resortCurrentEntries(_state.value.sortMode, next)
+    }
+
+    private fun resortCurrentEntries(mode: Int, asc: Boolean) {
+        val st = _state.value
+        if (st.homeMode) return
+        if (st.entries.isEmpty()) {
+            refreshCurrentDir()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val sorted = sortEntries(st.entries, st.entryMeta, mode, asc)
+            _state.update { cur ->
+                cur.copy(
+                    entries = sorted,
+                    browserPage = cur.browserPage.copy(entries = sorted)
+                )
+            }
+        }
     }
 
     fun toggleShowHidden() {
