@@ -12,12 +12,12 @@
 <h1 align="center">Cryndal Files</h1>
 
 <p align="center">
-  <strong>A fast, ~2.3 MB open-source Android file manager with offline TurboShare v3, Root &amp; Shizuku access, a 15+ language Code Editor, 10-format Archive Suite, and APK Inspector.</strong>
+  <strong>A fast, ~2.3 MB open-source Android file manager with offline TurboShare v3, Root &amp; Shizuku access, a built-in video and audio player, a 15+ language Code Editor, 10-format Archive Suite, APK Inspector, and split APK installer.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml"><img src="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml/badge.svg" alt="Build APK"></a>
-  <img src="https://img.shields.io/badge/version-2.0-00897B?style=flat-square" alt="Version 2.0">
+  <img src="https://img.shields.io/badge/version-3.0.0-00897B?style=flat-square" alt="Version 3.0.0">
   <img src="https://img.shields.io/badge/Android-5.0%2B%20(API%2021--36)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 5.0+ (API 21-36)">
   <img src="https://img.shields.io/badge/APK-~2.3%20MB-0288D1?style=flat-square" alt="APK ~2.3 MB">
   <img src="https://img.shields.io/badge/Kotlin%20%2B%20Compose-Material%203-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
@@ -51,10 +51,12 @@ Built cleanly in **Kotlin** and **Jetpack Compose (Material 3)**, it runs smooth
 
 ## Highlights
 
-| Capability | What Cryndal Files v2.0 Delivers |
+| Capability | What Cryndal Files v3.0.0 Delivers |
 | --- | --- |
 | ⚡ **Featherweight &amp; Fast** | **~2.3 MB** R8-minified release APK • Android 5.0–16 support • Light, Dark &amp; System themes |
 | 📡 **TurboShare v3 (`CSH3`)** | **No Bluetooth needed** — offline transfers via Wi-Fi Direct, Local Hotspot + Camera2 QR, or PC/iOS Browser Mode |
+| 🎬 **Cryndal Player** | Built-in video and audio player with Media3 + FFmpeg software decoding for 10-bit video, subtitles, equalizer, PiP and background playback |
+| 📲 **APK &amp; Split Installer** | Install `.apk`, `.apks`, `.xapk` and `.apkm` bundles with Root, Shizuku or the system installer, plus a storage-wide APK scanner |
 | 🛡️ **Root &amp; Shizuku Ready** | Browse `/`, live **R/O ↔ R/W** partition indicator &amp; 1-tap remount, plus Android 11–16 `Android/data` &amp; `obb` bypass |
 | 💻 **Built-in Code Editor** | Syntax highlighting for **15+ languages**, line numbers, Find &amp; Replace, 60-step Undo/Redo, snippet bar |
 | 📦 **10-Format Archive Suite** | Browse, preview &amp; extract `ZIP`, `7Z`, `RAR`, `TAR`, `GZ`, `BZ2`, `XZ` (+ password support &amp; Zip-Slip guard) |

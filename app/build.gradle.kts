@@ -17,13 +17,15 @@ android {
         applicationId = "com.cryndal.files"
         minSdk = 21
         targetSdk = 36
-        versionCode = 200
-        versionName = "2.0"
+        versionCode = 300
+        versionName = "3.0.0"
         resourceConfigurations += listOf("en")
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         }
     }
+
+    val releaseStoreFile = System.getenv("CRYNDAL_STORE_FILE")?.takeIf { it.isNotBlank() }
 
     signingConfigs {
         val debugKs = file("${rootDir}/debug.keystore")
@@ -35,12 +37,21 @@ android {
                 keyPassword = "android"
             }
         }
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = System.getenv("CRYNDAL_STORE_PASSWORD")
+                keyAlias = System.getenv("CRYNDAL_KEY_ALIAS")
+                keyPassword = System.getenv("CRYNDAL_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (releaseStoreFile != null) signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
