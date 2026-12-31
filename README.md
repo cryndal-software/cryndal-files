@@ -12,14 +12,14 @@
 <h1 align="center">Cryndal Files</h1>
 
 <p align="center">
-  <strong>A fast, ~2.3 MB open-source Android file manager with offline TurboShare v3, Root &amp; Shizuku access, a built-in video and audio player, a 15+ language Code Editor, 10-format Archive Suite, APK Inspector, and split APK installer.</strong>
+  <strong>A fast, ~10.3 MB open-source Android file manager with offline TurboShare v3, Root &amp; Shizuku access, a built-in video and audio player, a 15+ language Code Editor, 10-format Archive Suite, APK Inspector, and split APK installer.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml"><img src="https://github.com/cryndal-software/cryndal-files/actions/workflows/build.yml/badge.svg" alt="Build APK"></a>
   <img src="https://img.shields.io/badge/version-3.0.0-00897B?style=flat-square" alt="Version 3.0.0">
   <img src="https://img.shields.io/badge/Android-5.0%2B%20(API%2021--36)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 5.0+ (API 21-36)">
-  <img src="https://img.shields.io/badge/APK-~2.3%20MB-0288D1?style=flat-square" alt="APK ~2.3 MB">
+  <img src="https://img.shields.io/badge/APK-~2.3%20MB-0288D1?style=flat-square" alt="APK ~10.3 MB">
   <img src="https://img.shields.io/badge/Kotlin%20%2B%20Compose-Material%203-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-00897B?style=flat-square" alt="License: MPL-2.0"></a>
 </p>
@@ -43,7 +43,7 @@
 
 ---
 
-**Cryndal Files** combines everyday file management with power-user tools in a featherweight **~2.3 MB** APK — **zero ads, zero analytics, zero trackers, and zero bloat**.
+**Cryndal Files** combines everyday file management with power-user tools in a featherweight **~10.3 MB** APK — **zero ads, zero analytics, zero trackers, and zero bloat**.
 
 Built cleanly in **Kotlin** and **Jetpack Compose (Material 3)**, it runs smoothly from **Android 5.0 (API 21)** all the way up to **Android 16 (API 36)**, offering everything from offline Wi-Fi Direct / Hotspot QR file sharing to **Root** filesystem remounting, **Shizuku** `Android/data` &amp; `Android/obb` browsing, a multi-language syntax-highlighted **Code Editor**, **10-format Archive Suite**, and **APK Manifest &amp; Certificate Inspector**.
 
@@ -53,7 +53,7 @@ Built cleanly in **Kotlin** and **Jetpack Compose (Material 3)**, it runs smooth
 
 | Capability | What Cryndal Files v3.0.0 Delivers |
 | --- | --- |
-| ⚡ **Featherweight &amp; Fast** | **~2.3 MB** R8-minified release APK • Android 5.0–16 support • Light, Dark &amp; System themes |
+| ⚡ **Featherweight &amp; Fast** | **~10.3 MB** R8-minified release APK • Android 5.0–16 support • Light, Dark &amp; System themes |
 | 📡 **TurboShare v3 (`CSH3`)** | **No Bluetooth needed** — offline transfers via Wi-Fi Direct, Local Hotspot + Camera2 QR, or PC/iOS Browser Mode |
 | 🎬 **Cryndal Player** | Built-in video and audio player with Media3 + FFmpeg software decoding for 10-bit video, subtitles, equalizer, PiP and background playback |
 | 📲 **APK &amp; Split Installer** | Install `.apk`, `.apks`, `.xapk` and `.apkm` bundles with Root, Shizuku or the system installer, plus a storage-wide APK scanner |
@@ -220,7 +220,7 @@ Requires **JDK 21** and Android SDK Platform 36 (`compileSdk = 36`, `minSdk = 21
 # Build debug APK
 ./gradlew :app:assembleDebug
 
-# Build R8-minified release APK (~2.3 MB)
+# Build R8-minified release APK (~10.3 MB)
 ./gradlew :app:assembleRelease
 ```
 
