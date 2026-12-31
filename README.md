@@ -263,4 +263,4 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 *"Cryndal" and the Cryndal Files logo are trademarks of Cryndal Software. The MPL-2.0 license covers the source code, not the brand name or icon.*
 
-Cryndal brand guidelines and trademark policy are maintained in the [Cryndal brand repository](https://github.com/cryndal-software/brand).
+Cryndal Files is a Cryndal Software project. Cryndal brand guidelines and trademark policy are in [`TRADEMARK.md`](TRADEMARK.md) and the [Cryndal brand repository](https://github.com/cryndal-software/brand).
