@@ -1,5 +1,6 @@
 name: Temp key backup
-on: workflow_dispatch
+on:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
