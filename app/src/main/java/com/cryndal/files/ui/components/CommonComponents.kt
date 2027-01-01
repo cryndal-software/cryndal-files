@@ -237,37 +237,148 @@ fun FileThumbnail(
     isDirectory: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val path = file.absolutePath
     val fileName = file.name
     val isImg = remember(path, isDirectory) { !isDirectory && FileUtils.isImageName(fileName) }
-    var bitmap by remember(path) { mutableStateOf(if (isImg) ImageThumbnailCache.get(path) else null) }
+    val isVid = remember(path, isDirectory) { !isDirectory && FileUtils.isVideoName(fileName) }
+    val isApk = remember(path, isDirectory) { !isDirectory && FileUtils.isApkName(fileName) }
+    val folderPkg = remember(path, isDirectory) {
+        if (isDirectory) ImageThumbnailCache.extractAndroidPackageName(path) else null
+    }
 
-    LaunchedEffect(path, isImg) {
-        if (isImg && bitmap == null) {
-            bitmap = ImageThumbnailCache.load(path, reqPx)
+    var bitmap by remember(path, isDirectory) {
+        mutableStateOf(
+            when {
+                isImg -> ImageThumbnailCache.get(path)
+                isVid -> ImageThumbnailCache.getVideo(path)
+                isApk -> ImageThumbnailCache.getApk(path)
+                folderPkg != null -> ImageThumbnailCache.getCachedFolderAppIcon(folderPkg)
+                else -> null
+            }
+        )
+    }
+
+    LaunchedEffect(path, isImg, isVid, isApk, folderPkg) {
+        if (bitmap == null) {
+            bitmap = when {
+                isImg -> ImageThumbnailCache.load(path, reqPx)
+                isVid -> ImageThumbnailCache.loadVideo(path, reqPx)
+                isApk -> ImageThumbnailCache.loadApkIcon(ctx, file)
+                folderPkg != null -> ImageThumbnailCache.loadFolderAppIcon(ctx, folderPkg)
+                else -> null
+            }
         }
     }
 
     val bmp: Bitmap? = bitmap
-    if (isImg && bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = fileName,
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-                .size(size)
-                .clip(RoundedCornerShape(10.dp))
-        )
-    } else {
-        val iconRes = remember(fileName, isDirectory) {
-            if (isDirectory) R.drawable.ic_folder else FileUtils.iconForName(fileName)
+    when {
+        isDirectory && folderPkg != null -> {
+            Box(
+                modifier = modifier.size(size),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_folder),
+                    contentDescription = fileName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (bmp != null) {
+                    val badgeSize = (size * 0.44f).coerceAtLeast(18.dp)
+                    val c = LocalCryndalColors.current
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(badgeSize)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.card)
+                            .border(1.dp, c.bg, RoundedCornerShape(6.dp))
+                            .padding(1.5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = folderPkg,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(4.5.dp))
+                        )
+                    }
+                }
+            }
         }
-        Image(
-            painter = painterResource(iconRes),
-            contentDescription = fileName,
-            contentScale = ContentScale.Fit,
-            modifier = modifier.size(size)
-        )
+
+        isImg && bmp != null -> {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = fileName,
+                contentScale = ContentScale.Crop,
+                modifier = modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        }
+
+        isVid && bmp != null -> {
+            Box(
+                modifier = modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = fileName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .size((size * 0.40f).coerceIn(18.dp, 26.dp))
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .border(1.dp, Color.White.copy(alpha = 0.78f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size((size * 0.22f).coerceIn(9.dp, 13.dp))) {
+                        val w = this.size.width
+                        val h = this.size.height
+                        val tri = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(w * 0.22f, h * 0.12f)
+                            lineTo(w * 0.90f, h * 0.50f)
+                            lineTo(w * 0.22f, h * 0.88f)
+                            close()
+                        }
+                        drawPath(path = tri, color = Color.White)
+                    }
+                }
+            }
+        }
+
+        isApk && bmp != null -> {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = fileName,
+                contentScale = ContentScale.Fit,
+                modifier = modifier
+                    .size(size)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        }
+
+        else -> {
+            val iconRes = remember(fileName, isDirectory) {
+                if (isDirectory) R.drawable.ic_folder else FileUtils.iconForName(fileName)
+            }
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = fileName,
+                contentScale = ContentScale.Fit,
+                modifier = modifier.size(size)
+            )
+        }
     }
 }
 

@@ -110,8 +110,43 @@ object FileTaskManager {
     @Volatile
     internal var activeJob: Job? = null
 
+    @Volatile
+    internal var isAppInForeground: Boolean = true
+
+    @Volatile
+    internal var activeService: FileOperationService? = null
+
+    fun shouldShowNotification(): Boolean {
+        val st = _taskState.value
+        return !isAppInForeground || (st?.isBackgrounded == true)
+    }
+
+    fun onAppForeground() {
+        isAppInForeground = true
+        val st = _taskState.value
+        if (st != null && st.isRunning && !st.isBackgrounded) {
+            activeService?.demoteToSilent()
+        } else if (st == null) {
+            activeService?.cancelAllNotifications()
+        }
+    }
+
+    fun onAppBackground() {
+        isAppInForeground = false
+        if (_taskState.value?.isRunning == true) {
+            activeService?.promoteToForeground()
+        }
+    }
+
     fun setBackgrounded(bg: Boolean) {
         _taskState.update { it?.copy(isBackgrounded = bg) }
+        if (bg) {
+            if (_taskState.value?.isRunning == true) {
+                activeService?.promoteToForeground()
+            }
+        } else if (isAppInForeground) {
+            activeService?.demoteToSilent()
+        }
     }
 
     fun setKeepScreenOn(on: Boolean) {
@@ -192,10 +227,21 @@ object FileTaskManager {
         }
         pendingSpec = spec
         _taskState.value = initial
-        val intent = Intent(ctx.applicationContext, FileOperationService::class.java).apply {
+        val appCtx = ctx.applicationContext
+        val intent = Intent(appCtx, FileOperationService::class.java).apply {
             action = FileOperationService.ACTION_START
         }
-        ContextCompat.startForegroundService(ctx.applicationContext, intent)
+        if (isAppInForeground) {
+            try {
+                appCtx.startService(intent)
+            } catch (_: Throwable) {
+                intent.putExtra(FileOperationService.EXTRA_MUST_FOREGROUND, true)
+                ContextCompat.startForegroundService(appCtx, intent)
+            }
+        } else {
+            intent.putExtra(FileOperationService.EXTRA_MUST_FOREGROUND, true)
+            ContextCompat.startForegroundService(appCtx, intent)
+        }
     }
 
     internal fun updateProgress(transform: (FileTaskState) -> FileTaskState) {
@@ -213,6 +259,7 @@ class FileOperationService : Service() {
     companion object {
         const val ACTION_START = "com.cryndal.files.action.START_FILE_OP"
         const val ACTION_CANCEL = "com.cryndal.files.action.CANCEL_FILE_OP"
+        const val EXTRA_MUST_FOREGROUND = "extra_must_foreground"
         private const val CHANNEL_PROGRESS_ID = "cryndal_file_ops"
         private const val CHANNEL_DONE_ID = "cryndal_file_ops_done"
         private const val NOTIF_ID = 4201
@@ -222,11 +269,71 @@ class FileOperationService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastNotifUpdateMs = 0L
 
+    @Volatile
+    private var isForegroundActive = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannels()
+        FileTaskManager.activeService = this
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (FileTaskManager.activeJob?.isActive == true) {
+            promoteToForeground()
+        }
+    }
+
+    internal fun promoteToForeground() {
+        val snap = FileTaskManager.taskState.value ?: return
+        if (!snap.isRunning) return
+        try {
+            val notif = buildProgressNotification(snap)
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            isForegroundActive = true
+        } catch (_: Throwable) {
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIF_ID, buildProgressNotification(snap))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    internal fun demoteToSilent() {
+        if (isForegroundActive) {
+            try {
+                if (Build.VERSION.SDK_INT >= 24) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+            } catch (_: Throwable) {
+            }
+            isForegroundActive = false
+        }
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIF_ID)
+        } catch (_: Throwable) {
+        }
+    }
+
+    internal fun cancelAllNotifications() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIF_ID)
+            nm.cancel(DONE_NOTIF_ID)
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -235,15 +342,13 @@ class FileOperationService : Service() {
             return START_NOT_STICKY
         }
 
-        val initial = FileTaskManager.taskState.value ?: FileTaskState(
-            title = "File operation",
-            isRunning = true
-        )
-        val notif = buildProgressNotification(initial)
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        val mustForeground = intent?.getBooleanExtra(EXTRA_MUST_FOREGROUND, false) == true
+        // Only show the foreground notification if required by OS or app is backgrounded / user tapped Background
+        if (mustForeground || FileTaskManager.shouldShowNotification()) {
+            promoteToForeground()
+            if (mustForeground && !FileTaskManager.shouldShowNotification()) {
+                demoteToSilent()
+            }
         }
 
         val spec = FileTaskManager.pendingSpec
@@ -258,21 +363,27 @@ class FileOperationService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CryndalFiles::FileOp")
             try {
-                wakeLock?.acquire(30 * 60 * 1000L)
+                wakeLock?.acquire(60 * 60 * 1000L)
                 when (spec) {
                     is PendingTaskSpec.CopyOrMove -> executeCopyOrMove(spec)
                     is PendingTaskSpec.ExtractArchive -> executeExtract(spec)
                     is PendingTaskSpec.CompressFiles -> executeCompress(spec)
                 }
             } catch (_: CancellationException) {
+                val notify = FileTaskManager.shouldShowNotification()
                 val kind = FileTaskManager.taskState.value?.kind ?: FileTaskKind.COPY
                 FileTaskManager.finish(FileTaskEvent(kind, false, "${kind.verb} cancelled"))
-                postCompletionNotification("Operation cancelled", "${kind.verb} was cancelled")
+                if (notify) {
+                    postCompletionNotification("Operation cancelled", "${kind.verb} was cancelled")
+                }
             } catch (t: Throwable) {
+                val notify = FileTaskManager.shouldShowNotification()
                 val kind = FileTaskManager.taskState.value?.kind ?: FileTaskKind.COPY
                 val msg = t.message ?: "Operation failed"
                 FileTaskManager.finish(FileTaskEvent(kind, false, "Failed: $msg"))
-                postCompletionNotification("Operation failed", msg)
+                if (notify) {
+                    postCompletionNotification("Operation failed", msg)
+                }
             } finally {
                 try {
                     if (wakeLock?.isHeld == true) wakeLock.release()
@@ -351,13 +462,16 @@ class FileOperationService : Service() {
             }
         }
 
+        val notify = FileTaskManager.shouldShowNotification()
         val verb = if (spec.isMove) "moved" else "copied"
         val msg = if (failRoots == 0) "$okRoots items $verb" else "$okRoots succeeded, $failRoots failed"
         FileTaskManager.finish(FileTaskEvent(kind, failRoots == 0, msg))
-        postCompletionNotification(
-            if (failRoots == 0) "${kind.verb} complete" else "${kind.verb} finished with errors",
-            msg
-        )
+        if (notify) {
+            postCompletionNotification(
+                if (failRoots == 0) "${kind.verb} complete" else "${kind.verb} finished with errors",
+                msg
+            )
+        }
     }
 
     private suspend fun copyTreeWithProgress(
@@ -468,6 +582,7 @@ class FileOperationService : Service() {
             }
         )
 
+        val notify = FileTaskManager.shouldShowNotification()
         val msg = "Extracted to ${spec.outDir.name}"
         FileTaskManager.finish(
             FileTaskEvent(
@@ -477,16 +592,21 @@ class FileOperationService : Service() {
                 openDirAfter = if (spec.openAfter) spec.outDir else null
             )
         )
-        postCompletionNotification("Extraction complete", msg)
+        if (notify) {
+            postCompletionNotification("Extraction complete", msg)
+        }
     }
 
     private suspend fun executeCompress(spec: PendingTaskSpec.CompressFiles) {
         coroutineContext.ensureActive()
         publishProgress(spec.sources.first().name, 0, 0L, 0L, -1)
         ArchiveHelper.createArchive(spec.sources, spec.outFile)
+        val notify = FileTaskManager.shouldShowNotification()
         val msg = "Created ${spec.outFile.name}"
         FileTaskManager.finish(FileTaskEvent(FileTaskKind.COMPRESS, true, msg))
-        postCompletionNotification("Compression complete", msg)
+        if (notify) {
+            postCompletionNotification("Compression complete", msg)
+        }
     }
 
     private fun computeTreeStats(roots: List<File>): Pair<Int, Long> {
@@ -543,6 +663,7 @@ class FileOperationService : Service() {
                 progressPercent = pct
             )
         }
+        if (!FileTaskManager.shouldShowNotification()) return
         val now = System.currentTimeMillis()
         if (now - lastNotifUpdateMs >= 250L || pct == 100) {
             lastNotifUpdateMs = now
@@ -645,17 +766,15 @@ class FileOperationService : Service() {
     }
 
     private fun stopSelfCleanly() {
-        if (Build.VERSION.SDK_INT >= 24) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        demoteToSilent()
         stopSelf()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        if (FileTaskManager.activeService === this) {
+            FileTaskManager.activeService = null
+        }
         serviceScope.cancel()
     }
 }

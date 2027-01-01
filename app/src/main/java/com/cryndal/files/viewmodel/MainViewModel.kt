@@ -193,6 +193,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             FileTaskManager.events.collect { ev ->
                 invalidateDirCache()
+                if (ev.success && (ev.kind == com.cryndal.files.service.FileTaskKind.COPY ||
+                        ev.kind == com.cryndal.files.service.FileTaskKind.MOVE)
+                ) {
+                    _state.update { it.copy(clipboardPaths = emptyList(), clipboardCut = false) }
+                }
                 showToast(ev.message)
                 if (ev.openDirAfter != null && ev.success) {
                     loadDir(ev.openDirAfter)
@@ -1148,11 +1153,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val st = _state.value
         val srcFiles = st.clipboardPaths.map { File(it) }
         if (srcFiles.isEmpty()) return
+        if (FileTaskManager.taskState.value?.isRunning == true) {
+            showToast("Another file operation is already running")
+            return
+        }
         val dest = if (st.homeMode) st.homeDir else st.currentDir
         val cut = st.clipboardCut
-        if (cut) {
-            _state.update { it.copy(clipboardPaths = emptyList()) }
-        }
+        _state.update { it.copy(clipboardPaths = emptyList(), clipboardCut = false) }
         FileTaskManager.startCopyOrMove(ctx, srcFiles, dest, cut)
     }
 

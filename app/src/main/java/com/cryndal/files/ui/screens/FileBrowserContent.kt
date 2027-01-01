@@ -295,20 +295,12 @@ fun FileBrowserContent(
                                     .testTag("grid_thumb_$name"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isDir) {
-                                    Image(
-                                        painter = painterResource(R.drawable.ic_folder),
-                                        contentDescription = name,
-                                        modifier = Modifier.size(52.dp)
-                                    )
-                                } else {
-                                    FileThumbnail(
-                                        file = file,
-                                        size = if (isMedia) 60.dp else 52.dp,
-                                        reqPx = 160,
-                                        isDirectory = false
-                                    )
-                                }
+                                FileThumbnail(
+                                    file = file,
+                                    size = if (isMedia) 60.dp else 52.dp,
+                                    reqPx = 160,
+                                    isDirectory = isDir
+                                )
                                 if (isSel || selectionMode) {
                                     Box(
                                         modifier = Modifier
@@ -417,20 +409,12 @@ fun FileBrowserContent(
                                     .testTag("list_thumb_$name"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isDir) {
-                                    Image(
-                                        painter = painterResource(R.drawable.ic_folder),
-                                        contentDescription = name,
-                                        modifier = Modifier.size(42.dp)
-                                    )
-                                } else {
-                                    FileThumbnail(
-                                        file = file,
-                                        size = if (isMedia) 46.dp else 42.dp,
-                                        reqPx = 128,
-                                        isDirectory = false
-                                    )
-                                }
+                                FileThumbnail(
+                                    file = file,
+                                    size = if (isMedia) 46.dp else 42.dp,
+                                    reqPx = 128,
+                                    isDirectory = isDir
+                                )
                                 if (isSel || selectionMode) {
                                     Box(
                                         modifier = Modifier

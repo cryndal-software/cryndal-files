@@ -31,6 +31,7 @@ import androidx.navigation.toRoute
 import com.cryndal.files.data.ApkInstallController
 import com.cryndal.files.data.ExternalIntentRouter
 import com.cryndal.files.data.ExternalOpenKind
+import com.cryndal.files.service.FileTaskManager
 import com.cryndal.files.share.ShareIntakeHelper
 import com.cryndal.files.share.ShareQueuedItem
 import com.cryndal.files.ui.components.ApkInstallPopupDialog
@@ -342,6 +343,23 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        FileTaskManager.onAppForeground()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        FileTaskManager.onAppBackground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            FileTaskManager.onAppBackground()
         }
     }
 

@@ -35,19 +35,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.cryndal.files.ui.theme.SpaceGroteskFamily
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1787,23 +1796,210 @@ fun UpdateAvailableDialog(
     onDownload: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    val c = LocalCryndalColors.current
+    val ctx = LocalContext.current
+    val currentVer = remember(ctx) { UpdateChecker.currentVersion(ctx) }
+    val changelogLines = remember(info.changelog) {
+        info.changelog?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.split('\n')
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Update available") },
-        text = {
-            Text(
-                "Cryndal Files ${info.version} is available.\n\n" +
-                    "Download the new version and install it over this one. " +
-                    "Files and settings stay as they are."
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onDownload) { Text("Download") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Later") }
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = c.card,
+            border = BorderStroke(1.dp, c.cardBorder),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("update_available_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.teal.copy(alpha = 0.14f))
+                            .border(1.dp, c.teal.copy(alpha = 0.30f), RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_refresh_w),
+                            contentDescription = "Update available",
+                            tint = c.teal,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Update available",
+                            fontFamily = SpaceGroteskFamily,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.textPrimary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.teal.copy(alpha = 0.14f))
+                                .border(1.dp, c.teal.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "v$currentVer → v${info.version}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.teal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = c.bg,
+                    border = BorderStroke(1.dp, c.divider),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = "WHAT'S NEW",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = c.sectionHeader
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (changelogLines == null) {
+                                Text(
+                                    text = "No release notes provided for this version.",
+                                    fontSize = 13.sp,
+                                    color = c.textSecondary,
+                                    lineHeight = 19.sp
+                                )
+                            } else {
+                                changelogLines.forEach { rawLine ->
+                                    val line = rawLine.trim()
+                                    if (line.isEmpty()) {
+                                        Spacer(Modifier.height(3.dp))
+                                    } else if (line.startsWith("• ")) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 7.dp, end = 8.dp)
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.teal)
+                                            )
+                                            Text(
+                                                text = line.removePrefix("• ").trim(),
+                                                fontSize = 13.sp,
+                                                color = c.textPrimary,
+                                                lineHeight = 19.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = line,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (line.length <= 42 && !line.endsWith('.')) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = c.textPrimary,
+                                            lineHeight = 19.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Text(
+                    text = "Download and install over the current version — files and settings stay safe.",
+                    fontSize = 12.sp,
+                    color = c.textSecondary,
+                    lineHeight = 17.sp
+                )
+
+                Spacer(Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, c.divider),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("update_later_button")
+                    ) {
+                        Text(
+                            text = "Later",
+                            color = c.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Button(
+                        onClick = onDownload,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = c.teal,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("update_download_button")
+                    ) {
+                        Text(
+                            text = "Download",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
-    )
+    }
 }
 
 @Composable
