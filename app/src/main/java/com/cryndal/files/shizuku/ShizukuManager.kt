@@ -46,6 +46,12 @@ object ShizukuManager {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var bindInProgress = false
+
+    @Volatile
+    private var lastBindAttemptMs = 0L
+
     private var appContext: Context? = null
 
     private val userServiceArgs by lazy {
@@ -61,6 +67,7 @@ object ShizukuManager {
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            bindInProgress = false
             if (service != null && service.pingBinder()) {
                 val iface = IShizukuFileService.Stub.asInterface(service)
                 fileService = iface
@@ -71,18 +78,37 @@ object ShizukuManager {
                 }
                 Dbg.log("Shizuku UserService connected (uid=$uid)")
                 refreshStatus(bound = true, uid = uid)
+            } else {
+                fileService = null
+                refreshStatus(bound = false, uid = -1)
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            bindInProgress = false
             fileService = null
             Dbg.log("Shizuku UserService disconnected")
+            refreshStatus(bound = false, uid = -1)
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            bindInProgress = false
+            fileService = null
+            Dbg.log("Shizuku UserService binding died")
+            refreshStatus(bound = false, uid = -1)
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            bindInProgress = false
+            fileService = null
+            Dbg.log("Shizuku UserService returned null binding")
             refreshStatus(bound = false, uid = -1)
         }
     }
 
     private val binderListener by lazy {
         Shizuku.OnBinderReceivedListener {
+            Dbg.log("Shizuku binder received")
             refreshStatus()
             if (hasPermission()) bindServiceIfReady()
         }
@@ -90,7 +116,9 @@ object ShizukuManager {
 
     private val binderDeadListener by lazy {
         Shizuku.OnBinderDeadListener {
+            bindInProgress = false
             fileService = null
+            Dbg.log("Shizuku binder dead")
             refreshStatus(bound = false, uid = -1)
         }
     }
@@ -101,7 +129,7 @@ object ShizukuManager {
                 val granted = grantResult == PackageManager.PERMISSION_GRANTED
                 Dbg.log("Shizuku permission result: granted=$granted")
                 refreshStatus()
-                if (granted) bindServiceIfReady()
+                if (granted) bindServiceIfReady(force = true)
             }
         }
     }
@@ -180,6 +208,9 @@ object ShizukuManager {
 
     fun requestPermissionOrBind(ctx: Context): String {
         init(ctx)
+        if (Build.VERSION.SDK_INT < 24) {
+            return "Shizuku requires Android 7.0 or newer."
+        }
         if (!isRunning()) {
             return if (isInstalled(ctx)) {
                 "Shizuku is installed but not running. Start Shizuku first."
@@ -187,15 +218,35 @@ object ShizukuManager {
                 "Shizuku app is not installed."
             }
         }
+        val preV11 = try {
+            Shizuku.isPreV11()
+        } catch (_: Throwable) {
+            false
+        }
+        if (preV11) {
+            return "Shizuku version is too old. Please update Shizuku."
+        }
         return if (hasPermission()) {
-            bindServiceIfReady()
+            bindServiceIfReady(force = true)
             "Connecting to Shizuku…"
         } else {
-            try {
-                Shizuku.requestPermission(REQ_CODE)
-                "Requested Shizuku permission"
-            } catch (t: Throwable) {
-                "Shizuku permission error: ${t.message}"
+            val permanentlyDenied = try {
+                Shizuku.shouldShowRequestPermissionRationale()
+            } catch (_: Throwable) {
+                false
+            }
+            if (permanentlyDenied) {
+                Dbg.log("Shizuku permission rationale=true (previously denied)")
+                "Shizuku permission was denied earlier. Open Shizuku → Authorized applications and enable Cryndal Files."
+            } else {
+                try {
+                    Shizuku.requestPermission(REQ_CODE)
+                    Dbg.log("Requested Shizuku permission (code=$REQ_CODE)")
+                    "Requested Shizuku permission"
+                } catch (t: Throwable) {
+                    Dbg.log("Shizuku requestPermission error: ${t.message}")
+                    "Shizuku permission error: ${t.message}"
+                }
             }
         }
     }
@@ -210,15 +261,22 @@ object ShizukuManager {
         return false
     }
 
-    fun bindServiceIfReady() {
+    fun bindServiceIfReady(force: Boolean = false) {
         if (!isRunning() || !hasPermission()) return
         if (isReady()) {
+            bindInProgress = false
             refreshStatus(bound = true)
             return
         }
+        val now = System.currentTimeMillis()
+        if (!force && bindInProgress && (now - lastBindAttemptMs) < 5_000L) return
+        bindInProgress = true
+        lastBindAttemptMs = now
         try {
             Shizuku.bindUserService(userServiceArgs, serviceConnection)
+            Dbg.log("Shizuku bindUserService dispatched")
         } catch (t: Throwable) {
+            bindInProgress = false
             Dbg.log("Shizuku bind error: ${t.message}")
         }
     }
