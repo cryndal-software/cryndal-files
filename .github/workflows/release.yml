@@ -129,19 +129,10 @@ jobs:
           body += f"Package `com.cryndal.files` · version {version} · versionCode {os.environ['VERSION_CODE']}"
           body += f" · {os.environ['SIZE_MB']} MB\n\n"
           body += "SHA-256:\n`" + os.environ["SHA"] + "`\n\n"
-          if os.environ["SIGNED"] == "true":
-              body += (
-                  "Signed with the Cryndal release key (SHA-256\n"
-                  "`25913cd0374fa8fa4422e36663983c305a11befde4c63961ae5614e11cbd8331`).\n\n"
-              )
-          else:
-              body += "Unsigned build artifact. Sign with the Cryndal release key before installing.\n\n"
           body += (
               "## Source\n\n"
               "MPL-2.0. Source, build script and issue tracker:\n"
-              "https://github.com/cryndal-software/cryndal-files\n\n"
-              "The APK is built by GitHub Actions: debug and minified release builds.\n"
-              "Release APKs are signed with the Cryndal release key.\n"
+              "https://github.com/cryndal-software/cryndal-files\n"
           )
           open("release-notes.md", "w", encoding="utf-8").write(body)
           PY
