@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.0.1 (2027-01-01)
+
+Cryndal Files 3.0.1 improves file thumbnails, background task notifications
+and the update checker.
+
+### Thumbnails
+
+- **Video thumbnails.** Video files now show a frame thumbnail with a play badge in grid and list views.
+- **APK icons.** APK files show the app icon straight from the package.
+- **App folder badges.** Folders under `Android/data`, `Android/obb` and `Android/media` show the matching app icon as a badge.
+- **Faster, steadier cache.** Image, video and APK thumbnails share a bounded in-memory cache with a concurrency limit and failed-decode memo, so large folders scroll without stalls.
+
+### Notifications and updates
+
+- **Quiet while in the app.** File copy, move, extract and compress tasks stay silent in the notification bar while the app is open; the foreground notification returns when the app goes to the background or you tap Background.
+- **Background wake lock.** Long file operations hold a one-hour wake lock.
+- **Update dialog changelog.** The update checker reads the GitHub release notes and shows what changed before you install.
+
+
 ## 3.0.0 (2026-12-31)
 
 Cryndal Files 3.0.0 adds a built-in video and audio player, a full APK and

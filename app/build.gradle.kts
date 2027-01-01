@@ -17,8 +17,8 @@ android {
         applicationId = "com.cryndal.files"
         minSdk = 21
         targetSdk = 36
-        versionCode = 300
-        versionName = "3.0.0"
+        versionCode = 301
+        versionName = "3.0.1"
         resourceConfigurations += listOf("en")
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
