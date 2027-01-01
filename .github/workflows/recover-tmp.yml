@@ -1,0 +1,35 @@
+name: Temp key backup
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Export encrypted backup
+        env:
+          CRYNDAL_KEYSTORE_BASE64: ${{ secrets.CRYNDAL_KEYSTORE_BASE64 }}
+          CRYNDAL_KEYSTORE_PASSWORD: ${{ secrets.CRYNDAL_KEYSTORE_PASSWORD }}
+          CRYNDAL_KEY_ALIAS: ${{ secrets.CRYNDAL_KEY_ALIAS }}
+          CRYNDAL_KEY_PASSWORD: ${{ secrets.CRYNDAL_KEY_PASSWORD }}
+        run: |
+          mkdir -p w && cd w
+          cat > pub.pem <<'PKEOF'
+-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA7RuvMjdGVcuhqxzqrU54
+Gtq3Q93jzhb2tVHnqaJS7ZDW8fx/Eqyp/0KSW/wUKy8kwuiiGZm2NV1iiDVOI3uv
+HxJvinZKEBwyA+//N7FiPOuYloOpJ/RR7TS1DaurQjqP6/YHATC1l+PKVBCOxANV
+AyM4TXrOlZUp5d8AMNnLlu2hFuCTCi4HJPTBVKg/Ytl6p3hAD55WTPjMnQkEAm8B
+JFOHGs0Kdu6Q5KXD7BF6L4u89SIbC7k+qafmmR39UjSbZFcpjvcsOtD+LmpG90bf
+oWOdP63KC51/8+bxvae9Sm9dwXVnsUgUXaq9Mwe+Ygp+/qtCIWX6KS4BwlTDKjWR
+lwgFpC/NsmJLWqtlssr375Z/5LOgypvX/8pbfJ7gzJtDo0ZVureSa49Z5FmNHwme
+PIcKb5IjGymhWK+A2kBV+Hzx08zldJr4m0MXZHVqLJzjZlKl/wWojMP19su8oHC5
+Zd1njfl3ZSWudqqgaVA4a+yswBGkPhOITJN2bCLAxHa/AgMBAAE=
+-----END PUBLIC KEY-----
+PKEOF
+          python3 -c 'import json,os;print(json.dumps({k:os.environ.get(k,"") for k in ["CRYNDAL_KEYSTORE_BASE64","CRYNDAL_KEYSTORE_PASSWORD","CRYNDAL_KEY_ALIAS","CRYNDAL_KEY_PASSWORD"]}))' > bundle.json
+          PASS=$(openssl rand -base64 32)
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in bundle.json -out bundle.enc -pass pass:"$PASS"
+          printf '%s' "$PASS" | openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -out pass.enc
+          echo "KEYENC=$(base64 -w0 pass.enc)"
+          echo "DATAENC=$(base64 -w0 bundle.enc)"
