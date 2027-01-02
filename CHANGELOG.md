@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.0.2 (2027-01-03)
+
+Cryndal Files 3.0.2 fixes archive and file-operation bugs, tightens file
+sharing security and speeds up heavy IO.
+
+### Archives and file operations
+
+- **Archive progress and cancel.** ZIP, 7Z, RAR, TAR and compressed single-file extraction and creation report real progress, file counts and byte percentage, and stop when cancelled.
+- **Faster extraction.** Single-pass TAR/GZ/BZ2/XZ extraction, 128 KB IO buffers and directory entries skipped from archive listings.
+- **No recursive copy.** Copying a folder into itself now stops with a clear error instead of recursing until storage fills.
+- **Safer cache and sharing.** FileProvider blocks app-private data except cache, external-intent cache files older than 48 hours are cleaned up, and zip-slip checks are enforced on every extraction path.
+
+### Performance and stability
+
+- Bigger and fewer read/write buffers across copy, archive and editor IO.
+- Root and Shizuku path handling fixes, plus small fixes in the image viewer, code editor, QR scanner and send flow.
+
+
 ## 3.0.1 (2027-01-01)
 
 Cryndal Files 3.0.1 improves file thumbnails, background task notifications
