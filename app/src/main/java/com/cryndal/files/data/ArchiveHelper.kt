@@ -30,6 +30,59 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+data class ArchiveProgress(
+    val currentItem: String,
+    val processedCount: Int,
+    val totalCount: Int,
+    val processedBytes: Long,
+    val totalBytes: Long,
+    val percent: Int
+)
+
+private class CountingInputStream(
+    private val delegate: InputStream,
+    private val onBytes: (Long) -> Unit
+) : InputStream() {
+    override fun read(): Int {
+        val b = delegate.read()
+        if (b >= 0) onBytes(1L)
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = delegate.read(b, off, len)
+        if (n > 0) onBytes(n.toLong())
+        return n
+    }
+
+    override fun skip(n: Long): Long {
+        val s = delegate.skip(n)
+        if (s > 0L) onBytes(s)
+        return s
+    }
+
+    override fun available(): Int = delegate.available()
+    override fun close() = delegate.close()
+}
+
+private class CountingOutputStream(
+    private val delegate: OutputStream,
+    private val onBytes: (Long) -> Unit
+) : OutputStream() {
+    override fun write(b: Int) {
+        delegate.write(b)
+        onBytes(1L)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        delegate.write(b, off, len)
+        if (len > 0) onBytes(len.toLong())
+    }
+
+    override fun flush() = delegate.flush()
+    override fun close() = delegate.close()
+}
+
 data class ZipEntryInfo(
     val fullPath: String,
     val fileName: String,
@@ -54,6 +107,9 @@ enum class ArchiveFormat(val label: String) {
 
 /** Create, inspect, and extract ZIP, 7Z, RAR, TAR, GZ, BZ2, and XZ archives (protected against zip-slip). */
 object ArchiveHelper {
+
+    private const val IO_BUFFER_SIZE = 128 * 1024
+    private const val PROGRESS_INTERVAL_MS = 80L
 
     fun detectFormat(file: File): ArchiveFormat {
         val lower = file.name.lowercase(Locale.US)
@@ -90,13 +146,12 @@ object ArchiveHelper {
     }
 
     @Throws(IOException::class)
-    private fun safeTarget(outDir: File, rawName: String): File {
+    private fun safeTarget(outDir: File, rawName: String, baseCanonical: String = outDir.canonicalPath): File {
         val clean = rawName.replace('\\', '/').trimStart('/')
         if (clean.isEmpty()) throw IOException("Empty entry name")
         val target = File(outDir, clean)
-        val base = outDir.canonicalPath
         val canonical = target.canonicalPath
-        if (canonical != base && !canonical.startsWith(base + File.separator)) {
+        if (canonical != baseCanonical && !canonical.startsWith(baseCanonical + File.separator)) {
             throw IOException("Unsafe archive entry: $rawName")
         }
         return target
@@ -119,72 +174,209 @@ object ArchiveHelper {
         }
     }
 
+    private fun isDirName(name: String): Boolean = name.endsWith("/") || name.endsWith("\\")
+
+    private fun countFilesAndBytes(roots: List<File>, skipCanonical: String?): Pair<Int, Long> {
+        var count = 0
+        var bytes = 0L
+        fun walk(f: File, depth: Int) {
+            if (depth > 32) return
+            if (skipCanonical != null) {
+                val c = try { f.canonicalPath } catch (_: Throwable) { f.absolutePath }
+                if (c == skipCanonical) return
+            }
+            if (f.isDirectory) {
+                f.listFiles()?.forEach { walk(it, depth + 1) }
+            } else if (f.exists()) {
+                count++
+                bytes += f.length().coerceAtLeast(0L)
+            }
+        }
+        for (r in roots) walk(r, 0)
+        return count to bytes
+    }
+
+    private class ProgressReporter(
+        private val callback: ((ArchiveProgress) -> Unit)?,
+        var totalCount: Int,
+        var totalBytes: Long
+    ) {
+        var processedCount: Int = 0
+        var processedBytes: Long = 0L
+        var currentItem: String = ""
+        private var lastEmitMs: Long = 0L
+
+        fun emit(force: Boolean = false) {
+            val cb = callback ?: return
+            val now = System.currentTimeMillis()
+            if (!force && now - lastEmitMs < PROGRESS_INTERVAL_MS) return
+            lastEmitMs = now
+            val pct = when {
+                totalBytes > 0L -> ((processedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                totalCount > 0 -> ((processedCount * 100) / totalCount).coerceIn(0, 100)
+                else -> -1
+            }
+            cb(
+                ArchiveProgress(
+                    currentItem = currentItem,
+                    processedCount = processedCount,
+                    totalCount = totalCount,
+                    processedBytes = processedBytes,
+                    totalBytes = totalBytes,
+                    percent = pct
+                )
+            )
+        }
+    }
+
     // ---------- Archive Creation ----------
 
     @Throws(IOException::class)
-    fun createArchive(files: List<File>, outFile: File) {
-        if (outFile.name.lowercase(Locale.US).endsWith(".7z")) {
-            sevenZipFiles(files, outFile)
+    fun createArchive(
+        files: List<File>,
+        outFile: File,
+        onProgress: ((ArchiveProgress) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ) {
+        val outCanonical = try { outFile.canonicalPath } catch (_: Throwable) { outFile.absolutePath }
+        val (totalFiles, totalBytes) = if (onProgress != null) {
+            countFilesAndBytes(files, outCanonical)
         } else {
-            zipFiles(files, outFile)
+            0 to 0L
         }
+        val reporter = ProgressReporter(onProgress, totalFiles, totalBytes)
+        reporter.currentItem = files.firstOrNull()?.name ?: outFile.name
+        reporter.emit(force = true)
+
+        if (outFile.name.lowercase(Locale.US).endsWith(".7z")) {
+            sevenZipFiles(files, outFile, outCanonical, reporter, isCancelled)
+        } else {
+            zipFiles(files, outFile, outCanonical, reporter, isCancelled)
+        }
+        reporter.emit(force = true)
     }
 
     @Throws(IOException::class)
     fun zipFiles(files: List<File>, zipOut: File) {
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipOut), 64 * 1024)).use { out ->
-            for (f in files) addToZip(f, "", out)
+        val outCanonical = try { zipOut.canonicalPath } catch (_: Throwable) { zipOut.absolutePath }
+        zipFiles(files, zipOut, outCanonical, ProgressReporter(null, 0, 0L)) { false }
+    }
+
+    @Throws(IOException::class)
+    private fun zipFiles(
+        files: List<File>,
+        zipOut: File,
+        outCanonical: String,
+        reporter: ProgressReporter,
+        isCancelled: () -> Boolean
+    ) {
+        val buf = ByteArray(IO_BUFFER_SIZE)
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipOut), IO_BUFFER_SIZE)).use { out ->
+            for (f in files) addToZip(f, "", out, outCanonical, buf, reporter, isCancelled)
         }
     }
 
     @Throws(IOException::class)
     fun zipFolder(dir: File, zipOut: File) {
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipOut), 64 * 1024)).use { out ->
-            addToZip(dir, "", out)
+        val outCanonical = try { zipOut.canonicalPath } catch (_: Throwable) { zipOut.absolutePath }
+        val buf = ByteArray(IO_BUFFER_SIZE)
+        val reporter = ProgressReporter(null, 0, 0L)
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipOut), IO_BUFFER_SIZE)).use { out ->
+            addToZip(dir, "", out, outCanonical, buf, reporter) { false }
         }
     }
 
-    private fun addToZip(f: File, base: String, z: ZipOutputStream) {
+    private fun addToZip(
+        f: File,
+        base: String,
+        z: ZipOutputStream,
+        outCanonical: String,
+        buf: ByteArray,
+        reporter: ProgressReporter,
+        isCancelled: () -> Boolean
+    ) {
+        if (isCancelled()) throw IOException("Cancelled")
+        val fCanonical = try { f.canonicalPath } catch (_: Throwable) { f.absolutePath }
+        if (fCanonical == outCanonical) return
+
         val entry = if (base.isEmpty()) f.name else "$base/${f.name}"
         if (f.isDirectory) {
             z.putNextEntry(ZipEntry("$entry/"))
             z.closeEntry()
-            f.listFiles()?.forEach { c -> addToZip(c, entry, z) }
+            f.listFiles()?.forEach { c -> addToZip(c, entry, z, outCanonical, buf, reporter, isCancelled) }
         } else {
+            reporter.currentItem = f.name
+            reporter.emit(force = true)
             z.putNextEntry(ZipEntry(entry))
-            FileInputStream(f).use { input ->
-                copyStream(input, z)
+            BufferedInputStream(FileInputStream(f), IO_BUFFER_SIZE).use { input ->
+                copyStream(input, z, buf, isCancelled) { delta ->
+                    reporter.processedBytes += delta
+                    reporter.emit(force = false)
+                }
             }
             z.closeEntry()
+            reporter.processedCount++
+            reporter.emit(force = false)
         }
     }
 
     @Throws(IOException::class)
     fun sevenZipFiles(files: List<File>, out7z: File) {
+        val outCanonical = try { out7z.canonicalPath } catch (_: Throwable) { out7z.absolutePath }
+        sevenZipFiles(files, out7z, outCanonical, ProgressReporter(null, 0, 0L)) { false }
+    }
+
+    @Throws(IOException::class)
+    private fun sevenZipFiles(
+        files: List<File>,
+        out7z: File,
+        outCanonical: String,
+        reporter: ProgressReporter,
+        isCancelled: () -> Boolean
+    ) {
+        val buf = ByteArray(IO_BUFFER_SIZE)
         SevenZOutputFile(out7z).use { sevenZ ->
-            for (f in files) addToSevenZ(f, "", sevenZ)
+            for (f in files) addToSevenZ(f, "", sevenZ, outCanonical, buf, reporter, isCancelled)
         }
     }
 
-    private fun addToSevenZ(f: File, base: String, sevenZ: SevenZOutputFile) {
+    private fun addToSevenZ(
+        f: File,
+        base: String,
+        sevenZ: SevenZOutputFile,
+        outCanonical: String,
+        buf: ByteArray,
+        reporter: ProgressReporter,
+        isCancelled: () -> Boolean
+    ) {
+        if (isCancelled()) throw IOException("Cancelled")
+        val fCanonical = try { f.canonicalPath } catch (_: Throwable) { f.absolutePath }
+        if (fCanonical == outCanonical) return
+
         val entryName = if (base.isEmpty()) f.name else "$base/${f.name}"
         if (f.isDirectory) {
             val dirEntry = sevenZ.createArchiveEntry(f, "$entryName/")
             sevenZ.putArchiveEntry(dirEntry)
             sevenZ.closeArchiveEntry()
-            f.listFiles()?.forEach { c -> addToSevenZ(c, entryName, sevenZ) }
+            f.listFiles()?.forEach { c -> addToSevenZ(c, entryName, sevenZ, outCanonical, buf, reporter, isCancelled) }
         } else {
+            reporter.currentItem = f.name
+            reporter.emit(force = true)
             val fileEntry = sevenZ.createArchiveEntry(f, entryName)
             sevenZ.putArchiveEntry(fileEntry)
-            FileInputStream(f).use { input ->
-                val buf = ByteArray(16 * 1024)
+            BufferedInputStream(FileInputStream(f), IO_BUFFER_SIZE).use { input ->
                 while (true) {
+                    if (isCancelled()) throw IOException("Cancelled")
                     val n = input.read(buf)
                     if (n <= 0) break
                     sevenZ.write(buf, 0, n)
+                    reporter.processedBytes += n.toLong()
+                    reporter.emit(force = false)
                 }
             }
             sevenZ.closeArchiveEntry()
+            reporter.processedCount++
+            reporter.emit(force = false)
         }
     }
 
@@ -196,22 +388,22 @@ object ArchiveHelper {
         if (!file.exists()) throw IOException("Archive not found")
         val out = ArrayList<ZipEntryInfo>()
 
-        when (detectFormat(file)) {
+        when (val fmt = detectFormat(file)) {
             ArchiveFormat.ZIP -> {
                 try {
                     ZipFile(file).use { zf ->
                         val en = zf.entries()
                         while (en.hasMoreElements()) {
                             val e = en.nextElement()
-                            if (e.isDirectory) continue
+                            if (e.isDirectory || isDirName(e.name)) continue
                             out.add(makeEntryInfo(e.name, e.size, e.compressedSize, false))
                         }
                     }
                 } catch (_: Exception) {
-                    ZipInputStream(BufferedInputStream(FileInputStream(file))).use { zin ->
+                    ZipInputStream(BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE)).use { zin ->
                         while (true) {
                             val e = zin.nextEntry ?: break
-                            if (!e.isDirectory) {
+                            if (!e.isDirectory && !isDirName(e.name)) {
                                 out.add(makeEntryInfo(e.name, e.size, e.compressedSize, false))
                             }
                             zin.closeEntry()
@@ -226,7 +418,7 @@ object ArchiveHelper {
                     if (!password.isNullOrEmpty()) builder.setPassword(password.toCharArray())
                     builder.get().use { sz ->
                         for (e in sz.entries) {
-                            if (e.isDirectory) continue
+                            if (e.isDirectory || isDirName(e.name)) continue
                             out.add(makeEntryInfo(e.name, e.size, -1L, false))
                         }
                     }
@@ -244,7 +436,7 @@ object ArchiveHelper {
                         }
                         while (true) {
                             val fh = rar.nextFileHeader() ?: break
-                            if (fh.isDirectory) continue
+                            if (fh.isDirectory || isDirName(fh.fileName)) continue
                             out.add(
                                 makeEntryInfo(
                                     fh.fileName,
@@ -271,10 +463,10 @@ object ArchiveHelper {
             ArchiveFormat.TAR_GZ,
             ArchiveFormat.TAR_BZ2,
             ArchiveFormat.TAR_XZ -> {
-                openTarStream(file, detectFormat(file)).use { tar ->
+                openTarStream(file, fmt).use { tar ->
                     while (true) {
                         val e = tar.nextEntry ?: break
-                        if (e.isDirectory) continue
+                        if (e.isDirectory || isDirName(e.name)) continue
                         out.add(makeEntryInfo(e.name, e.size, -1L, false))
                     }
                 }
@@ -304,25 +496,90 @@ object ArchiveHelper {
         password: String? = null,
         onProgress: ((String, Int) -> Unit)? = null
     ) {
+        extractArchiveWithProgress(
+            archive = archive,
+            outDir = outDir,
+            password = password,
+            onProgress = onProgress?.let { cb ->
+                { p -> cb(p.currentItem, p.processedCount) }
+            }
+        )
+    }
+
+    @Throws(IOException::class)
+    fun extractArchiveWithProgress(
+        archive: File,
+        outDir: File,
+        password: String? = null,
+        onProgress: ((ArchiveProgress) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ) {
         if (!outDir.exists() && !outDir.mkdirs()) {
             throw IOException("Folder could not be created")
         }
-        var count = 0
+        val baseCanonical = outDir.canonicalPath
+        val buf = ByteArray(IO_BUFFER_SIZE)
+
         when (val fmt = detectFormat(archive)) {
             ArchiveFormat.ZIP -> {
-                ZipInputStream(BufferedInputStream(FileInputStream(archive), 64 * 1024)).use { zin ->
-                    while (true) {
-                        val e = zin.nextEntry ?: break
-                        val target = safeTarget(outDir, e.name)
-                        if (e.isDirectory) {
-                            target.mkdirs()
-                        } else {
-                            target.parentFile?.mkdirs()
-                            FileOutputStream(target).use { fos -> copyStream(zin, fos) }
-                            count++
-                            onProgress?.invoke(target.name, count)
+                var usedZipFile = false
+                try {
+                    ZipFile(archive).use { zf ->
+                        usedZipFile = true
+                        var totalCount = 0
+                        var totalBytes = 0L
+                        val metaEnum = zf.entries()
+                        while (metaEnum.hasMoreElements()) {
+                            val me = metaEnum.nextElement()
+                            if (!me.isDirectory && !isDirName(me.name)) {
+                                totalCount++
+                                if (me.size > 0L) totalBytes += me.size
+                            }
                         }
-                        zin.closeEntry()
+                        val useCompressedFallback = totalBytes <= 0L && archive.length() > 0L
+                        if (useCompressedFallback) totalBytes = archive.length()
+                        val reporter = ProgressReporter(onProgress, totalCount, totalBytes)
+                        reporter.emit(force = true)
+
+                        val en = zf.entries()
+                        while (en.hasMoreElements()) {
+                            if (isCancelled()) throw IOException("Cancelled")
+                            val e = en.nextElement()
+                            val target = safeTarget(outDir, e.name, baseCanonical)
+                            if (e.isDirectory || isDirName(e.name)) {
+                                target.mkdirs()
+                            } else {
+                                target.parentFile?.mkdirs()
+                                reporter.currentItem = target.name
+                                reporter.emit(force = false)
+                                BufferedInputStream(zf.getInputStream(e), IO_BUFFER_SIZE).use { ins ->
+                                    BufferedOutputStream(FileOutputStream(target), IO_BUFFER_SIZE).use { fos ->
+                                        copyStream(ins, fos, buf, isCancelled) { delta ->
+                                            if (!useCompressedFallback) {
+                                                reporter.processedBytes += delta
+                                                reporter.emit(force = false)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (useCompressedFallback && e.compressedSize > 0L) {
+                                    reporter.processedBytes += e.compressedSize
+                                }
+                                reporter.processedCount++
+                                reporter.emit(force = false)
+                            }
+                        }
+                        if (reporter.totalBytes > 0L) reporter.processedBytes = reporter.totalBytes
+                        reporter.emit(force = true)
+                    }
+                } catch (ioe: IOException) {
+                    if (usedZipFile && (ioe.message == "Cancelled" || ioe.message?.startsWith("Unsafe archive entry") == true)) {
+                        throw ioe
+                    }
+                    if (!usedZipFile) {
+                        extractZipStream(archive, outDir, baseCanonical, buf, onProgress, isCancelled)
+                    } else {
+                        throw ioe
                     }
                 }
             }
@@ -332,25 +589,44 @@ object ArchiveHelper {
                     val builder = SevenZFile.builder().setFile(archive)
                     if (!password.isNullOrEmpty()) builder.setPassword(password.toCharArray())
                     builder.get().use { sz ->
-                        val buf = ByteArray(16 * 1024)
+                        // Header metadata only — does NOT decompress the archive
+                        var totalCount = 0
+                        var totalBytes = 0L
+                        for (me in sz.entries) {
+                            if (!me.isDirectory && !isDirName(me.name)) {
+                                totalCount++
+                                if (me.size > 0L) totalBytes += me.size
+                            }
+                        }
+                        val reporter = ProgressReporter(onProgress, totalCount, totalBytes)
+                        reporter.emit(force = true)
+
                         while (true) {
+                            if (isCancelled()) throw IOException("Cancelled")
                             val e = sz.nextEntry ?: break
-                            val target = safeTarget(outDir, e.name)
-                            if (e.isDirectory) {
+                            val target = safeTarget(outDir, e.name, baseCanonical)
+                            if (e.isDirectory || isDirName(e.name)) {
                                 target.mkdirs()
                             } else {
                                 target.parentFile?.mkdirs()
-                                FileOutputStream(target).use { fos ->
+                                reporter.currentItem = target.name
+                                reporter.emit(force = false)
+                                BufferedOutputStream(FileOutputStream(target), IO_BUFFER_SIZE).use { fos ->
                                     while (true) {
+                                        if (isCancelled()) throw IOException("Cancelled")
                                         val n = sz.read(buf)
                                         if (n <= 0) break
                                         fos.write(buf, 0, n)
+                                        reporter.processedBytes += n.toLong()
+                                        reporter.emit(force = false)
                                     }
                                 }
-                                count++
-                                onProgress?.invoke(target.name, count)
+                                reporter.processedCount++
+                                reporter.emit(force = false)
                             }
                         }
+                        if (reporter.totalBytes > 0L) reporter.processedBytes = reporter.totalBytes
+                        reporter.emit(force = true)
                     }
                 } catch (e: PasswordRequiredException) {
                     throw IOException("Password required to extract this 7z archive", e)
@@ -364,20 +640,42 @@ object ArchiveHelper {
                         if (rar.isEncrypted && password.isNullOrEmpty()) {
                             throw IOException("Password required to extract this RAR archive")
                         }
+                        val headers = rar.fileHeaders.orEmpty()
+                        var totalCount = 0
+                        var totalBytes = 0L
+                        for (h in headers) {
+                            if (!h.isDirectory && !isDirName(h.fileName)) {
+                                totalCount++
+                                if (h.fullUnpackSize > 0L) totalBytes += h.fullUnpackSize
+                            }
+                        }
+                        val reporter = ProgressReporter(onProgress, totalCount, totalBytes)
+                        reporter.emit(force = true)
+
                         while (true) {
+                            if (isCancelled()) throw IOException("Cancelled")
                             val fh = rar.nextFileHeader() ?: break
-                            val target = safeTarget(outDir, fh.fileName)
-                            if (fh.isDirectory) {
+                            val target = safeTarget(outDir, fh.fileName, baseCanonical)
+                            if (fh.isDirectory || isDirName(fh.fileName)) {
                                 target.mkdirs()
                             } else {
                                 target.parentFile?.mkdirs()
-                                FileOutputStream(target).use { fos ->
-                                    rar.extractFile(fh, fos)
+                                reporter.currentItem = target.name
+                                reporter.emit(force = false)
+                                BufferedOutputStream(FileOutputStream(target), IO_BUFFER_SIZE).use { bos ->
+                                    val counting = CountingOutputStream(bos) { delta ->
+                                        if (isCancelled()) throw IOException("Cancelled")
+                                        reporter.processedBytes += delta
+                                        reporter.emit(force = false)
+                                    }
+                                    rar.extractFile(fh, counting)
                                 }
-                                count++
-                                onProgress?.invoke(target.name, count)
+                                reporter.processedCount++
+                                reporter.emit(force = false)
                             }
                         }
+                        if (reporter.totalBytes > 0L) reporter.processedBytes = reporter.totalBytes
+                        reporter.emit(force = true)
                     }
                 } catch (e: IOException) {
                     throw e
@@ -395,34 +693,104 @@ object ArchiveHelper {
             ArchiveFormat.TAR_GZ,
             ArchiveFormat.TAR_BZ2,
             ArchiveFormat.TAR_XZ -> {
-                openTarStream(archive, fmt).use { tar ->
+                // Single-pass extraction: track compressed bytes read vs archive file size (2x faster!)
+                val archiveSize = archive.length().coerceAtLeast(0L)
+                val reporter = ProgressReporter(onProgress, 0, archiveSize)
+                reporter.emit(force = true)
+                val countingRaw = CountingInputStream(BufferedInputStream(FileInputStream(archive), IO_BUFFER_SIZE)) { delta ->
+                    reporter.processedBytes += delta
+                    reporter.emit(force = false)
+                }
+                val decompressed = wrapCompressedStream(countingRaw, fmt)
+                TarArchiveInputStream(decompressed).use { tar ->
                     while (true) {
+                        if (isCancelled()) throw IOException("Cancelled")
                         val e = tar.nextEntry ?: break
-                        val target = safeTarget(outDir, e.name)
-                        if (e.isDirectory) {
+                        val target = safeTarget(outDir, e.name, baseCanonical)
+                        if (e.isDirectory || isDirName(e.name)) {
                             target.mkdirs()
                         } else {
                             target.parentFile?.mkdirs()
-                            FileOutputStream(target).use { fos -> copyStream(tar, fos) }
-                            count++
-                            onProgress?.invoke(target.name, count)
+                            reporter.currentItem = target.name
+                            reporter.emit(force = false)
+                            BufferedOutputStream(FileOutputStream(target), IO_BUFFER_SIZE).use { fos ->
+                                copyStream(tar, fos, buf, isCancelled)
+                            }
+                            reporter.processedCount++
+                            reporter.emit(force = false)
                         }
                     }
                 }
+                if (archiveSize > 0L) reporter.processedBytes = archiveSize
+                reporter.totalCount = reporter.processedCount
+                reporter.emit(force = true)
             }
 
             ArchiveFormat.GZ,
             ArchiveFormat.BZ2,
             ArchiveFormat.XZ -> {
+                val archiveSize = archive.length().coerceAtLeast(0L)
                 val targetName = FileUtils.archiveBaseName(archive.name)
-                val target = safeTarget(outDir, targetName)
+                val target = safeTarget(outDir, targetName, baseCanonical)
                 target.parentFile?.mkdirs()
-                openCompressedStream(archive, fmt).use { cis ->
-                    FileOutputStream(target).use { fos -> copyStream(cis, fos) }
+                val reporter = ProgressReporter(onProgress, 1, archiveSize)
+                reporter.currentItem = target.name
+                reporter.emit(force = true)
+
+                val countingRaw = CountingInputStream(BufferedInputStream(FileInputStream(archive), IO_BUFFER_SIZE)) { delta ->
+                    reporter.processedBytes += delta
+                    reporter.emit(force = false)
                 }
-                onProgress?.invoke(target.name, 1)
+                wrapCompressedStream(countingRaw, fmt).use { cis ->
+                    BufferedOutputStream(FileOutputStream(target), IO_BUFFER_SIZE).use { fos ->
+                        copyStream(cis, fos, buf, isCancelled)
+                    }
+                }
+                reporter.processedCount = 1
+                if (archiveSize > 0L) reporter.processedBytes = archiveSize
+                reporter.emit(force = true)
             }
         }
+    }
+
+    private fun extractZipStream(
+        archive: File,
+        outDir: File,
+        baseCanonical: String,
+        buf: ByteArray,
+        onProgress: ((ArchiveProgress) -> Unit)?,
+        isCancelled: () -> Boolean
+    ) {
+        val archiveSize = archive.length().coerceAtLeast(0L)
+        val reporter = ProgressReporter(onProgress, 0, archiveSize)
+        reporter.emit(force = true)
+        val countingRaw = CountingInputStream(BufferedInputStream(FileInputStream(archive), IO_BUFFER_SIZE)) { delta ->
+            reporter.processedBytes += delta
+            reporter.emit(force = false)
+        }
+        ZipInputStream(countingRaw).use { zin ->
+            while (true) {
+                if (isCancelled()) throw IOException("Cancelled")
+                val e = zin.nextEntry ?: break
+                val target = safeTarget(outDir, e.name, baseCanonical)
+                if (e.isDirectory || isDirName(e.name)) {
+                    target.mkdirs()
+                } else {
+                    target.parentFile?.mkdirs()
+                    reporter.currentItem = target.name
+                    reporter.emit(force = false)
+                    BufferedOutputStream(FileOutputStream(target), IO_BUFFER_SIZE).use { fos ->
+                        copyStream(zin, fos, buf, isCancelled)
+                    }
+                    reporter.processedCount++
+                    reporter.emit(force = false)
+                }
+                zin.closeEntry()
+            }
+        }
+        if (archiveSize > 0L) reporter.processedBytes = archiveSize
+        reporter.totalCount = reporter.processedCount
+        reporter.emit(force = true)
     }
 
     // ---------- Single Entry Extraction ----------
@@ -448,6 +816,7 @@ object ArchiveHelper {
     ): Boolean {
         val archive = File(archivePath)
         val targetNorm = normalizeEntryPath(entryName)
+        val buf = ByteArray(IO_BUFFER_SIZE)
         destFile.parentFile?.mkdirs()
 
         when (val fmt = detectFormat(archive)) {
@@ -458,19 +827,23 @@ object ArchiveHelper {
                         while (en.hasMoreElements()) {
                             val e = en.nextElement()
                             if (!e.isDirectory && normalizeEntryPath(e.name) == targetNorm) {
-                                zf.getInputStream(e).use { input ->
-                                    FileOutputStream(destFile).use { fos -> copyStream(input, fos) }
+                                BufferedInputStream(zf.getInputStream(e), IO_BUFFER_SIZE).use { input ->
+                                    BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { fos ->
+                                        copyStream(input, fos, buf)
+                                    }
                                 }
                                 return true
                             }
                         }
                     }
                 } catch (_: Exception) {
-                    ZipInputStream(BufferedInputStream(FileInputStream(archive))).use { zin ->
+                    ZipInputStream(BufferedInputStream(FileInputStream(archive), IO_BUFFER_SIZE)).use { zin ->
                         while (true) {
                             val e = zin.nextEntry ?: break
                             if (!e.isDirectory && normalizeEntryPath(e.name) == targetNorm) {
-                                FileOutputStream(destFile).use { fos -> copyStream(zin, fos) }
+                                BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { fos ->
+                                    copyStream(zin, fos, buf)
+                                }
                                 zin.closeEntry()
                                 return true
                             }
@@ -485,11 +858,10 @@ object ArchiveHelper {
                     val builder = SevenZFile.builder().setFile(archive)
                     if (!password.isNullOrEmpty()) builder.setPassword(password.toCharArray())
                     builder.get().use { sz ->
-                        val buf = ByteArray(16 * 1024)
                         while (true) {
                             val e = sz.nextEntry ?: break
                             if (!e.isDirectory && normalizeEntryPath(e.name) == targetNorm) {
-                                FileOutputStream(destFile).use { fos ->
+                                BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { fos ->
                                     while (true) {
                                         val n = sz.read(buf)
                                         if (n <= 0) break
@@ -512,7 +884,9 @@ object ArchiveHelper {
                         while (true) {
                             val fh = rar.nextFileHeader() ?: break
                             if (!fh.isDirectory && normalizeEntryPath(fh.fileName) == targetNorm) {
-                                FileOutputStream(destFile).use { fos -> rar.extractFile(fh, fos) }
+                                BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { fos ->
+                                    rar.extractFile(fh, fos)
+                                }
                                 return true
                             }
                         }
@@ -537,7 +911,9 @@ object ArchiveHelper {
                     while (true) {
                         val e = tar.nextEntry ?: break
                         if (!e.isDirectory && normalizeEntryPath(e.name) == targetNorm) {
-                            FileOutputStream(destFile).use { fos -> copyStream(tar, fos) }
+                            BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { fos ->
+                                copyStream(tar, fos, buf)
+                            }
                             return true
                         }
                     }
@@ -548,7 +924,9 @@ object ArchiveHelper {
             ArchiveFormat.BZ2,
             ArchiveFormat.XZ -> {
                 openCompressedStream(archive, fmt).use { cis ->
-                    FileOutputStream(destFile).use { fos -> copyStream(cis, fos) }
+                    BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { fos ->
+                        copyStream(cis, fos, buf)
+                    }
                 }
                 return true
             }
@@ -556,14 +934,18 @@ object ArchiveHelper {
         return false
     }
 
-    private fun openCompressedStream(file: File, fmt: ArchiveFormat): InputStream {
-        val raw = BufferedInputStream(FileInputStream(file), 64 * 1024)
+    private fun wrapCompressedStream(raw: InputStream, fmt: ArchiveFormat): InputStream {
         return when (fmt) {
             ArchiveFormat.TAR_GZ, ArchiveFormat.GZ -> GzipCompressorInputStream(raw)
             ArchiveFormat.TAR_BZ2, ArchiveFormat.BZ2 -> BZip2CompressorInputStream(raw)
             ArchiveFormat.TAR_XZ, ArchiveFormat.XZ -> XZCompressorInputStream(raw)
             else -> raw
         }
+    }
+
+    private fun openCompressedStream(file: File, fmt: ArchiveFormat): InputStream {
+        val raw = BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE)
+        return wrapCompressedStream(raw, fmt)
     }
 
     private fun openTarStream(file: File, fmt: ArchiveFormat): TarArchiveInputStream {
@@ -585,17 +967,18 @@ object ArchiveHelper {
         if (!srcResolved.exists()) throw IOException("Archive not found")
         val targetNorm = normalizeEntryPath(entryFullPath)
         val tmpZip = File(cacheDir, "repack_${System.nanoTime()}.zip")
+        val buf = ByteArray(IO_BUFFER_SIZE)
         var replaced = false
 
         try {
             ZipFile(srcResolved).use { zf ->
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 64 * 1024)).use { zos ->
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), IO_BUFFER_SIZE)).use { zos ->
                     val en = zf.entries()
                     while (en.hasMoreElements()) {
                         val orig = en.nextElement()
                         val norm = normalizeEntryPath(orig.name)
                         if (!orig.isDirectory && norm == targetNorm) {
-                            writeZipEntryFromFile(zos, orig.name, replacementFile, orig.method)
+                            writeZipEntryFromFile(zos, orig.name, replacementFile, orig.method, buf)
                             replaced = true
                         } else if (orig.isDirectory) {
                             val dirEntry = ZipEntry(orig.name)
@@ -612,20 +995,24 @@ object ArchiveHelper {
                                 copyEntry.method = ZipEntry.DEFLATED
                             }
                             zos.putNextEntry(copyEntry)
-                            zf.getInputStream(orig).use { ins -> copyStream(ins, zos) }
+                            BufferedInputStream(zf.getInputStream(orig), IO_BUFFER_SIZE).use { ins ->
+                                copyStream(ins, zos, buf)
+                            }
                             zos.closeEntry()
                         }
                     }
                     if (!replaced) {
-                        writeZipEntryFromFile(zos, entryFullPath, replacementFile, ZipEntry.DEFLATED)
+                        writeZipEntryFromFile(zos, entryFullPath, replacementFile, ZipEntry.DEFLATED, buf)
                     }
                 }
             }
 
             val dest = File(archivePath)
             if (dest.exists() && dest.canWrite() && !PrivilegedFs.isAndroidDataOrObb(archivePath)) {
-                FileInputStream(tmpZip).use { ins ->
-                    FileOutputStream(dest).use { out -> copyStream(ins, out) }
+                BufferedInputStream(FileInputStream(tmpZip), IO_BUFFER_SIZE).use { ins ->
+                    BufferedOutputStream(FileOutputStream(dest), IO_BUFFER_SIZE).use { out ->
+                        copyStream(ins, out, buf)
+                    }
                 }
             } else {
                 val ok = PrivilegedFs.writeBackFromFile(tmpZip, archivePath)
@@ -640,13 +1027,13 @@ object ArchiveHelper {
         zos: ZipOutputStream,
         entryName: String,
         srcFile: File,
-        preferredMethod: Int
+        preferredMethod: Int,
+        buf: ByteArray
     ) {
         val entry = ZipEntry(entryName)
         if (preferredMethod == ZipEntry.STORED) {
             val crc = java.util.zip.CRC32()
-            val buf = ByteArray(32 * 1024)
-            FileInputStream(srcFile).use { ins ->
+            BufferedInputStream(FileInputStream(srcFile), IO_BUFFER_SIZE).use { ins ->
                 while (true) {
                     val n = ins.read(buf)
                     if (n <= 0) break
@@ -661,17 +1048,25 @@ object ArchiveHelper {
             entry.method = ZipEntry.DEFLATED
         }
         zos.putNextEntry(entry)
-        FileInputStream(srcFile).use { ins -> copyStream(ins, zos) }
+        BufferedInputStream(FileInputStream(srcFile), IO_BUFFER_SIZE).use { ins ->
+            copyStream(ins, zos, buf)
+        }
         zos.closeEntry()
     }
 
-    private fun copyStream(input: InputStream, out: OutputStream) {
-        val buf = ByteArray(16 * 1024)
+    private fun copyStream(
+        input: InputStream,
+        out: OutputStream,
+        buf: ByteArray = ByteArray(IO_BUFFER_SIZE),
+        isCancelled: () -> Boolean = { false },
+        onBytes: ((Long) -> Unit)? = null
+    ) {
         while (true) {
+            if (isCancelled()) throw IOException("Cancelled")
             val n = input.read(buf)
             if (n <= 0) break
             out.write(buf, 0, n)
+            onBytes?.invoke(n.toLong())
         }
-        out.flush()
     }
 }

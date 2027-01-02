@@ -69,34 +69,20 @@ object ExternalIntentRouter {
         val kind = classifyKind(alias, action, rawMime, displayName) ?: return
 
         val resolvedTarget = withContext(Dispatchers.IO) {
+            val filePath = uri.path
+            val isFileUri = uri.scheme == "file" && !filePath.isNullOrBlank()
             when (kind) {
                 ExternalOpenKind.VIDEO, ExternalOpenKind.AUDIO -> {
-                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                        uri.path!!
-                    } else {
-                        uri.toString()
-                    }
+                    if (isFileUri) filePath else uri.toString()
                 }
                 ExternalOpenKind.IMAGE, ExternalOpenKind.ARCHIVE, ExternalOpenKind.APK -> {
-                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                        uri.path!!
-                    } else {
-                        copyUriToCache(context, uri, displayName, kind, rawMime)
-                    }
+                    if (isFileUri) filePath else copyUriToCache(context, uri, displayName, kind, rawMime)
                 }
                 ExternalOpenKind.APK_INSTALLER -> {
-                    if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                        uri.path!!
-                    } else {
-                        copyUriToCache(context, uri, displayName, kind, rawMime)
-                    }
+                    if (isFileUri) filePath else copyUriToCache(context, uri, displayName, kind, rawMime)
                 }
                 ExternalOpenKind.CODE_EDITOR, ExternalOpenKind.TEXT_EDITOR -> {
-                    val directPath = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-                        uri.path!!
-                    } else {
-                        copyUriToCache(context, uri, displayName, kind, rawMime)
-                    }
+                    val directPath = if (isFileUri) filePath else copyUriToCache(context, uri, displayName, kind, rawMime)
                     if (!directPath.isNullOrBlank()) {
                         CodeEditorTargetSession.put(
                             directPath,
@@ -248,7 +234,16 @@ object ExternalIntentRouter {
                 else -> "ext_texts"
             }
             val folder = File(context.cacheDir, sub)
-            if (!folder.exists()) folder.mkdirs()
+            if (!folder.exists()) {
+                folder.mkdirs()
+            } else {
+                val cutoff = System.currentTimeMillis() - 48L * 60L * 60L * 1000L
+                folder.listFiles()?.forEach { old ->
+                    if (old.isFile && old.lastModified() in 1 until cutoff) {
+                        runCatching { old.delete() }
+                    }
+                }
+            }
             val out = File(folder, "${System.currentTimeMillis()}_$safeName")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(out).use { output ->

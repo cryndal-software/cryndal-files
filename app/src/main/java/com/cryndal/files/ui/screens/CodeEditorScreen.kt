@@ -185,6 +185,7 @@ fun CodeEditorScreen(
     // Full document representation (lines for fast LazyColumn view + chunked editing)
     var docLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var savedFullText by remember { mutableStateOf("") }
+    var docLinesModified by remember { mutableStateOf(false) }
 
     // Chunked edit window state
     var chunkStartLine by remember { mutableIntStateOf(0) }
@@ -217,7 +218,7 @@ fun CodeEditorScreen(
         derivedStateOf {
             loaded && loadError == null && (
                 fieldValue.text != savedChunkText ||
-                    (!hexMode && docLines.joinToString("\n") != savedFullText)
+                    (!hexMode && docLinesModified)
                 )
         }
     }
@@ -241,6 +242,7 @@ fun CodeEditorScreen(
 
     fun commitActiveChunkIntoDoc(): List<String> {
         if (hexMode) return docLines
+        val dirtyChunk = fieldValue.text != savedChunkText
         val editedLines = fieldValue.text.split('\n')
         val updated = ArrayList<String>(docLines.size - (chunkEndLineExclusive - chunkStartLine) + editedLines.size)
         if (chunkStartLine > 0) updated.addAll(docLines.subList(0, chunkStartLine))
@@ -249,6 +251,7 @@ fun CodeEditorScreen(
         docLines = updated
         chunkEndLineExclusive = chunkStartLine + editedLines.size
         savedChunkText = fieldValue.text
+        if (dirtyChunk) docLinesModified = true
         return updated
     }
 
@@ -279,6 +282,7 @@ fun CodeEditorScreen(
                 docLines = lines
                 savedFullText = formatted
                 savedChunkText = formatted
+                docLinesModified = false
                 chunkStartLine = 0
                 chunkEndLineExclusive = lines.size
                 fieldValue = TextFieldValue(formatted)
@@ -392,6 +396,7 @@ fun CodeEditorScreen(
             hexOriginalSliceLen = outcome.hexRawSliceLen
             docLines = outcome.docLines
             savedFullText = outcome.fullText
+            docLinesModified = false
             if (outcome.isHexMode) {
                 chunkStartLine = 0
                 chunkEndLineExclusive = outcome.docLines.size
@@ -601,6 +606,7 @@ fun CodeEditorScreen(
             isSaving = false
             saveMsgResult.onSuccess { msg ->
                 savedChunkText = fieldValue.text
+                docLinesModified = false
                 if (currentHex) {
                     fileSizeBytes = File(resolvedLocalPath).let { if (it.exists()) it.length() else fileSizeBytes }
                 } else {

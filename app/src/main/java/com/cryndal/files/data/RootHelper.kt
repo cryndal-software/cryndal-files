@@ -238,6 +238,8 @@ object RootHelper {
 
         var bestMatch: MountInfo? = null
         var bestLen = -1
+        var bestMountRo = false
+        var bestIsSys = false
 
         for (line in lines) {
             val parts = line.split(' ')
@@ -255,20 +257,23 @@ object RootHelper {
                 (mp == "/" && norm == "/")
             if (matches && mp.length > bestLen) {
                 bestLen = mp.length
-                val mountRo = opts.contains("ro") && !opts.contains("rw")
-                val isSys = isSystemPath(norm)
-                val actualRo = if (isSys) (mountRo || isPathReadOnly(norm)) else isPathReadOnly(norm)
+                bestMountRo = opts.contains("ro") && !opts.contains("rw")
+                bestIsSys = isSystemPath(norm)
                 bestMatch = MountInfo(
                     mountPoint = mp,
                     fsType = fs,
                     device = dev,
-                    isReadOnly = actualRo,
-                    isSystemPartition = isSys
+                    isReadOnly = bestMountRo,
+                    isSystemPartition = bestIsSys
                 )
             }
         }
 
-        if (bestMatch == null && isSystemPath(norm)) {
+        if (bestMatch != null) {
+            val pathRo = isPathReadOnly(norm)
+            val actualRo = if (bestIsSys) (bestMountRo || pathRo) else pathRo
+            bestMatch = bestMatch.copy(isReadOnly = actualRo)
+        } else if (isSystemPath(norm)) {
             val ro = isPathReadOnly(norm)
             bestMatch = MountInfo(
                 mountPoint = if (norm == "/") "/" else norm.substringBeforeLast('/', "/"),
@@ -311,12 +316,33 @@ object RootHelper {
         val out = ArrayList<PrivilegedEntry>()
         val isoFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
 
+        val symlinkIndices = ArrayList<Int>()
         for (line in raw.lines()) {
             val trimmed = line.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("total ")) continue
             val parsed = parseLsLine(trimmed, target, isoFmt) ?: continue
             if (parsed.name == "." || parsed.name == "..") continue
+            if (parsed.permissions.startsWith('l')) {
+                symlinkIndices.add(out.size)
+            }
             out.add(parsed)
+        }
+        if (symlinkIndices.isNotEmpty()) {
+            val sb = StringBuilder()
+            for (idx in symlinkIndices) {
+                sb.append("[ -d ").append(quote(out[idx].path)).append(" ] && echo ").append(idx).append("; ")
+            }
+            val dirIndexes = runSuCommand(sb.toString(), timeoutMs = 4000)
+                ?.lineSequence()
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.toSet()
+                .orEmpty()
+            for (idx in dirIndexes) {
+                if (idx in out.indices) {
+                    val e = out[idx]
+                    out[idx] = e.copy(isDirectory = true, size = 0L)
+                }
+            }
         }
         return out
     }
@@ -384,7 +410,7 @@ object RootHelper {
         val cleanName = rawName.trim()
         if (cleanName.isEmpty()) return null
         val fullPath = if (parentDir == "/") "/$cleanName" else "$parentDir/$cleanName"
-        val isDir = typeChar == 'd' || (typeChar == 'l' && isDirectoryAsRoot(fullPath))
+        val isDir = typeChar == 'd'
 
         return PrivilegedEntry(
             name = cleanName,
@@ -408,23 +434,23 @@ object RootHelper {
         if (!isRootActive()) return false
         localDst.parentFile?.mkdirs()
         val cmd = "cat ${quote(srcPath)} > ${quote(localDst.absolutePath)} && chmod 644 ${quote(localDst.absolutePath)}"
-        return runSuCommand(cmd, timeoutMs = 15000) != null && localDst.exists()
+        return runSuCommand(cmd, timeoutMs = 120_000L) != null && localDst.exists()
     }
 
     fun copyFromLocalFile(localSrc: File, dstPath: String): Boolean {
         if (!isRootActive() || !localSrc.exists()) return false
         val cmd = "cp -f ${quote(localSrc.absolutePath)} ${quote(dstPath)} && chmod 644 ${quote(dstPath)}"
-        return runSuCommand(cmd, timeoutMs = 15000) != null
+        return runSuCommand(cmd, timeoutMs = 120_000L) != null
     }
 
     fun copyAsRoot(srcPath: String, dstPath: String): Boolean {
         if (!isRootActive()) return false
-        return runSuCommand("cp -rf ${quote(srcPath)} ${quote(dstPath)}", timeoutMs = 30000) != null
+        return runSuCommand("cp -rf ${quote(srcPath)} ${quote(dstPath)}", timeoutMs = 120_000L) != null
     }
 
     fun moveAsRoot(srcPath: String, dstPath: String): Boolean {
         if (!isRootActive()) return false
-        return runSuCommand("mv -f ${quote(srcPath)} ${quote(dstPath)}", timeoutMs = 20000) != null
+        return runSuCommand("mv -f ${quote(srcPath)} ${quote(dstPath)}", timeoutMs = 120_000L) != null
     }
 
     fun deleteAsRoot(path: String): Boolean {

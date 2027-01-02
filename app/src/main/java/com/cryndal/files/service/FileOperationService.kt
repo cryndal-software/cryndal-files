@@ -64,6 +64,7 @@ data class FileTaskState(
     val totalCount: Int = 0,
     val processedBytes: Long = 0L,
     val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
     val progressPercent: Int = -1,
     val isRunning: Boolean = false,
     val isBackgrounded: Boolean = false,
@@ -268,6 +269,10 @@ class FileOperationService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastNotifUpdateMs = 0L
+    private var lastUiUpdateMs = 0L
+    private var speedWindowStartMs = 0L
+    private var speedWindowBytes = 0L
+    private var smoothedSpeedBps = 0L
 
     @Volatile
     private var isForegroundActive = false
@@ -399,6 +404,7 @@ class FileOperationService : Service() {
 
     private suspend fun executeCopyOrMove(spec: PendingTaskSpec.CopyOrMove) {
         val kind = if (spec.isMove) FileTaskKind.MOVE else FileTaskKind.COPY
+        resetSpeedTracker()
         val stats = computeTreeStats(spec.sources)
         val totalBytes = stats.second
         val totalFiles = stats.first.coerceAtLeast(spec.sources.size)
@@ -407,7 +413,8 @@ class FileOperationService : Service() {
             it.copy(
                 totalCount = totalFiles,
                 totalBytes = totalBytes,
-                progressPercent = if (totalBytes > 0L) 0 else -1
+                speedBytesPerSec = 0L,
+                progressPercent = if (totalBytes > 0L || totalFiles > 0) 0 else -1
             )
         }
 
@@ -416,11 +423,27 @@ class FileOperationService : Service() {
         var okRoots = 0
         var failRoots = 0
 
+        val destCanonical = try { spec.destDir.canonicalPath } catch (_: Throwable) { spec.destDir.absolutePath }
+
         for (src in spec.sources) {
             coroutineContext.ensureActive()
+            val srcCanonical = try { src.canonicalPath } catch (_: Throwable) { src.absolutePath }
+            val srcParentCanonical = try { src.parentFile?.canonicalPath } catch (_: Throwable) { src.parentFile?.absolutePath }
+            val sameDir = srcParentCanonical == destCanonical
+
+            // Prevent copying/moving a folder into itself or its own descendant
+            if (src.isDirectory && (destCanonical == srcCanonical || destCanonical.startsWith(srcCanonical + File.separator))) {
+                failRoots++
+                continue
+            }
+            // Moving into the exact same folder is a safe no-op
+            if (spec.isMove && sameDir) {
+                okRoots++
+                continue
+            }
+
             val target = FileUtils.uniqueFile(File(spec.destDir, src.name))
             try {
-                val sameDir = src.parentFile?.absolutePath == spec.destDir.absolutePath
                 val privInvolved = PrivilegedFs.isAndroidDataOrObb(src.absolutePath) ||
                     PrivilegedFs.isAndroidDataOrObb(target.absolutePath) ||
                     RootHelper.isSystemPath(src.absolutePath) ||
@@ -429,22 +452,28 @@ class FileOperationService : Service() {
                 if (spec.isMove && !sameDir && !privInvolved && src.renameTo(target)) {
                     val sz = treeBytes(target)
                     doneBytes += sz
+                    recordSpeedBytes(sz)
                     doneFiles++
-                    val pct = ((doneBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
-                    publishProgress(src.name, doneFiles, doneBytes, totalBytes, pct)
+                    val pct = when {
+                        totalBytes > 0L -> ((doneBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        totalFiles > 0 -> ((doneFiles * 100) / totalFiles).coerceIn(0, 100)
+                        else -> 100
+                    }
+                    publishProgress(src.name, doneFiles, totalFiles, doneBytes, totalBytes, pct, forceUi = true)
                     okRoots++
                 } else {
                     copyTreeWithProgress(
                         src = src,
                         dst = target,
                         onFileStarted = { fname ->
-                            val pct = if (totalBytes > 0L) ((doneBytes * 100) / totalBytes).toInt().coerceIn(0, 100) else -1
-                            publishProgress(fname, doneFiles, doneBytes, totalBytes, pct)
+                            val pct = if (totalBytes > 0L) ((doneBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
+                            publishProgress(fname, doneFiles, totalFiles, doneBytes, totalBytes, pct, forceUi = true)
                         },
                         onChunk = { delta ->
                             doneBytes += delta
-                            val pct = if (totalBytes > 0L) ((doneBytes * 100) / totalBytes).toInt().coerceIn(0, 100) else -1
-                            publishProgress(null, doneFiles, doneBytes, totalBytes, pct)
+                            recordSpeedBytes(delta)
+                            val pct = if (totalBytes > 0L) ((doneBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
+                            publishProgress(null, doneFiles, totalFiles, doneBytes, totalBytes, pct, forceUi = false)
                         },
                         onFileCompleted = {
                             doneFiles++
@@ -532,9 +561,9 @@ class FileOperationService : Service() {
     }
 
     private suspend fun streamCopy(src: File, dst: File, onChunk: (Long) -> Unit) {
-        FileInputStream(src).use { input ->
-            FileOutputStream(dst).use { out ->
-                val buf = ByteArray(32 * 1024)
+        java.io.BufferedInputStream(FileInputStream(src), 128 * 1024).use { input ->
+            java.io.BufferedOutputStream(FileOutputStream(dst), 128 * 1024).use { out ->
+                val buf = ByteArray(128 * 1024)
                 while (true) {
                     coroutineContext.ensureActive()
                     val n = input.read(buf)
@@ -542,25 +571,12 @@ class FileOperationService : Service() {
                     out.write(buf, 0, n)
                     onChunk(n.toLong())
                 }
-                out.flush()
             }
         }
     }
 
     private suspend fun executeExtract(spec: PendingTaskSpec.ExtractArchive) {
-        val entries = try {
-            ArchiveHelper.listEntries(spec.archive.absolutePath, spec.password)
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        val totalCount = entries.size
-        FileTaskManager.updateProgress {
-            it.copy(
-                totalCount = totalCount,
-                progressPercent = if (totalCount > 0) 0 else -1
-            )
-        }
-
+        resetSpeedTracker()
         val localArchive = if (PrivilegedFs.isAndroidDataOrObb(spec.archive.absolutePath) ||
             RootHelper.isSystemPath(spec.archive.absolutePath)
         ) {
@@ -569,18 +585,43 @@ class FileOperationService : Service() {
             spec.archive
         }
 
-        ArchiveHelper.extractArchive(
-            archive = localArchive,
-            outDir = spec.outDir,
-            password = spec.password,
-            onProgress = { fname, count ->
-                if (FileTaskManager.activeJob?.isActive == false) {
-                    throw CancellationException("Cancelled")
-                }
-                val pct = if (totalCount > 0) ((count * 100) / totalCount).coerceIn(0, 100) else -1
-                publishProgress(fname, count, 0L, 0L, pct)
+        val archiveBytes = localArchive.length().coerceAtLeast(0L)
+        FileTaskManager.updateProgress {
+            it.copy(
+                totalBytes = archiveBytes,
+                speedBytesPerSec = 0L,
+                progressPercent = if (archiveBytes > 0L) 0 else -1
+            )
+        }
+
+        var lastBytes = 0L
+        try {
+            ArchiveHelper.extractArchiveWithProgress(
+                archive = localArchive,
+                outDir = spec.outDir,
+                password = spec.password,
+                onProgress = { prog ->
+                    val delta = (prog.processedBytes - lastBytes).coerceAtLeast(0L)
+                    lastBytes = prog.processedBytes
+                    if (delta > 0L) recordSpeedBytes(delta)
+                    publishProgress(
+                        itemName = prog.currentItem.ifEmpty { spec.archive.name },
+                        count = prog.processedCount,
+                        totalCount = prog.totalCount,
+                        bytes = prog.processedBytes,
+                        totalBytes = prog.totalBytes,
+                        pct = prog.percent,
+                        forceUi = true
+                    )
+                },
+                isCancelled = { FileTaskManager.activeJob?.isActive == false }
+            )
+        } catch (ioe: IOException) {
+            if (ioe.message == "Cancelled" || FileTaskManager.activeJob?.isActive == false) {
+                throw CancellationException("Cancelled")
             }
-        )
+            throw ioe
+        }
 
         val notify = FileTaskManager.shouldShowNotification()
         val msg = "Extracted to ${spec.outDir.name}"
@@ -599,13 +640,64 @@ class FileOperationService : Service() {
 
     private suspend fun executeCompress(spec: PendingTaskSpec.CompressFiles) {
         coroutineContext.ensureActive()
-        publishProgress(spec.sources.first().name, 0, 0L, 0L, -1)
-        ArchiveHelper.createArchive(spec.sources, spec.outFile)
+        resetSpeedTracker()
+        var lastBytes = 0L
+        try {
+            ArchiveHelper.createArchive(
+                files = spec.sources,
+                outFile = spec.outFile,
+                onProgress = { prog ->
+                    val delta = (prog.processedBytes - lastBytes).coerceAtLeast(0L)
+                    lastBytes = prog.processedBytes
+                    if (delta > 0L) recordSpeedBytes(delta)
+                    publishProgress(
+                        itemName = prog.currentItem.ifEmpty { spec.outFile.name },
+                        count = prog.processedCount,
+                        totalCount = prog.totalCount,
+                        bytes = prog.processedBytes,
+                        totalBytes = prog.totalBytes,
+                        pct = prog.percent,
+                        forceUi = true
+                    )
+                },
+                isCancelled = { FileTaskManager.activeJob?.isActive == false }
+            )
+        } catch (ioe: IOException) {
+            if (ioe.message == "Cancelled" || FileTaskManager.activeJob?.isActive == false) {
+                spec.outFile.delete()
+                throw CancellationException("Cancelled")
+            }
+            throw ioe
+        }
         val notify = FileTaskManager.shouldShowNotification()
         val msg = "Created ${spec.outFile.name}"
         FileTaskManager.finish(FileTaskEvent(FileTaskKind.COMPRESS, true, msg))
         if (notify) {
             postCompletionNotification("Compression complete", msg)
+        }
+    }
+
+    private fun resetSpeedTracker() {
+        lastUiUpdateMs = 0L
+        speedWindowStartMs = System.currentTimeMillis()
+        speedWindowBytes = 0L
+        smoothedSpeedBps = 0L
+    }
+
+    private fun recordSpeedBytes(delta: Long) {
+        if (delta <= 0L) return
+        speedWindowBytes += delta
+        val now = System.currentTimeMillis()
+        val elapsed = now - speedWindowStartMs
+        if (elapsed >= 350L) {
+            val instantBps = (speedWindowBytes * 1000L) / elapsed
+            smoothedSpeedBps = if (smoothedSpeedBps <= 0L) {
+                instantBps
+            } else {
+                ((smoothedSpeedBps * 6L) + (instantBps * 4L)) / 10L
+            }
+            speedWindowStartMs = now
+            speedWindowBytes = 0L
         }
     }
 
@@ -650,21 +742,28 @@ class FileOperationService : Service() {
     private fun publishProgress(
         itemName: String?,
         count: Int,
+        totalCount: Int,
         bytes: Long,
         totalBytes: Long,
-        pct: Int
+        pct: Int,
+        forceUi: Boolean
     ) {
-        FileTaskManager.updateProgress { cur ->
-            cur.copy(
-                currentItem = itemName ?: cur.currentItem,
-                processedCount = count,
-                processedBytes = bytes,
-                totalBytes = if (totalBytes > 0) totalBytes else cur.totalBytes,
-                progressPercent = pct
-            )
+        val now = System.currentTimeMillis()
+        if (forceUi || now - lastUiUpdateMs >= 80L || pct == 100) {
+            lastUiUpdateMs = now
+            FileTaskManager.updateProgress { cur ->
+                cur.copy(
+                    currentItem = itemName ?: cur.currentItem,
+                    processedCount = count,
+                    totalCount = if (totalCount > 0) totalCount else cur.totalCount,
+                    processedBytes = bytes,
+                    totalBytes = if (totalBytes > 0) totalBytes else cur.totalBytes,
+                    speedBytesPerSec = smoothedSpeedBps,
+                    progressPercent = pct
+                )
+            }
         }
         if (!FileTaskManager.shouldShowNotification()) return
-        val now = System.currentTimeMillis()
         if (now - lastNotifUpdateMs >= 250L || pct == 100) {
             lastNotifUpdateMs = now
             val snap = FileTaskManager.taskState.value ?: return
@@ -728,6 +827,10 @@ class FileOperationService : Service() {
             } else if (st.totalCount > 0) {
                 if (isNotEmpty()) append(" • ")
                 append("${st.processedCount} / ${st.totalCount}")
+            }
+            if (st.speedBytesPerSec > 0L) {
+                if (isNotEmpty()) append(" • ")
+                append("${FileUtils.formatSize(st.speedBytesPerSec)}/s")
             }
         }.ifEmpty { "Working…" }
 

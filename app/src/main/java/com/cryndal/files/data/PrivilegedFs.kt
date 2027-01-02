@@ -88,7 +88,9 @@ object PrivilegedFs {
         if (f.exists() && f.canRead() && !isAndroidDataOrObb(path)) {
             return f
         }
-        val safeName = "priv_" + f.name.replace('/', '_')
+        val pathHash = Integer.toHexString(path.hashCode())
+        val safeBase = f.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeName = "priv_${pathHash}_$safeBase"
         val cached = File(cacheDir, safeName)
         if (isAndroidDataOrObb(path) && ShizukuManager.isReady()) {
             if (ShizukuManager.copyToLocalFile(path, cached)) return cached

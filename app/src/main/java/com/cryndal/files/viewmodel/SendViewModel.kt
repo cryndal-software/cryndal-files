@@ -573,7 +573,8 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                 if (target == null) target = hits.firstOrNull()?.copy(source = PeerSource.WIFI_DIRECT)
             }
 
-            if (target == null) {
+            val resolved = target
+            if (resolved == null) {
                 _state.update {
                     it.copy(
                         readyDirectPeer = null,
@@ -586,7 +587,6 @@ class SendViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val resolved = target!!
             _state.update { it.copy(readyDirectPeer = resolved, lastError = null) }
             sendToPeer(resolved)
         }

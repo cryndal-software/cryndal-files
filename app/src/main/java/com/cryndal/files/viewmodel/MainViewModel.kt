@@ -1158,6 +1158,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val dest = if (st.homeMode) st.homeDir else st.currentDir
+        val destCanon = runCatching { dest.canonicalPath }.getOrDefault(dest.absolutePath)
+        val hasInvalidNest = srcFiles.any { src ->
+            if (!src.isDirectory) false
+            else {
+                val srcCanon = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
+                val prefix = if (srcCanon.endsWith(File.separator)) srcCanon else "$srcCanon${File.separator}"
+                destCanon == srcCanon || destCanon.startsWith(prefix)
+            }
+        }
+        if (hasInvalidNest) {
+            showToast("Cannot paste a folder into itself")
+            return
+        }
         val cut = st.clipboardCut
         _state.update { it.copy(clipboardPaths = emptyList(), clipboardCut = false) }
         FileTaskManager.startCopyOrMove(ctx, srcFiles, dest, cut)

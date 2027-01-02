@@ -804,11 +804,12 @@ private fun ZoomableImagePage(
             .fillMaxSize()
             .onSizeChanged { pageSize = it }
     ) {
+        val currentBmp = bitmap
         when {
             loading -> CircularProgressIndicator(color = Color(0xFF19D3BE), modifier = Modifier.align(Alignment.Center))
-            bitmap != null -> {
+            currentBmp != null -> {
                 Image(
-                    bitmap = bitmap!!.asImageBitmap(),
+                    bitmap = currentBmp.asImageBitmap(),
                     contentDescription = pathOrUri,
                     contentScale = ContentScale.Fit,
                     colorFilter = colorFilter,

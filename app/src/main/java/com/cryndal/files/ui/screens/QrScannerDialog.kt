@@ -353,8 +353,9 @@ private class Camera2QrController(
     @SuppressLint("MissingPermission")
     private fun openCamera(viewWidth: Int, viewHeight: Int) {
         if (bgThread == null) {
-            bgThread = HandlerThread("Cryndal-QR-Cam").apply { start() }
-            bgHandler = Handler(bgThread!!.looper)
+            val thread = HandlerThread("Cryndal-QR-Cam").apply { start() }
+            bgThread = thread
+            bgHandler = Handler(thread.looper)
         }
         val camMgr = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
         if (camMgr == null) {

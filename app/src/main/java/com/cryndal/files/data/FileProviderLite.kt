@@ -38,6 +38,23 @@ class FileProviderLite : ContentProvider() {
         }
     }
 
+    private fun isAllowedFile(file: File): Boolean {
+        val ctx = context ?: return false
+        val canon = try { file.canonicalPath } catch (_: Exception) { return false }
+        val dataDir = runCatching { File(ctx.applicationInfo.dataDir).canonicalPath }.getOrNull()
+        val cacheDir = runCatching { ctx.cacheDir.canonicalPath }.getOrNull()
+        if (dataDir != null) {
+            val dataPrefix = if (dataDir.endsWith(File.separator)) dataDir else "$dataDir${File.separator}"
+            val inData = canon == dataDir || canon.startsWith(dataPrefix)
+            if (inData) {
+                val cachePrefix = cacheDir?.let { if (it.endsWith(File.separator)) it else "$it${File.separator}" }
+                val inCache = cachePrefix != null && canon.startsWith(cachePrefix)
+                if (!inCache) return false
+            }
+        }
+        return true
+    }
+
     override fun onCreate(): Boolean = true
 
     override fun query(
@@ -50,6 +67,7 @@ class FileProviderLite : ContentProvider() {
         val f = fileFor(uri)
         val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val cursor = MatrixCursor(cols, 1)
+        if (!isAllowedFile(f)) return cursor
         val row = Array<Any?>(cols.size) { i ->
             when (cols[i]) {
                 OpenableColumns.DISPLAY_NAME -> f.name
@@ -64,6 +82,9 @@ class FileProviderLite : ContentProvider() {
     @Throws(FileNotFoundException::class)
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val f = fileFor(uri)
+        if (!isAllowedFile(f) || !f.exists() || f.isDirectory) {
+            throw FileNotFoundException("Access denied or file not found: ${f.name}")
+        }
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 

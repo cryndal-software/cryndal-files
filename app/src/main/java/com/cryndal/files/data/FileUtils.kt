@@ -15,6 +15,8 @@ import android.webkit.MimeTypeMap
 import androidx.annotation.DrawableRes
 import androidx.exifinterface.media.ExifInterface
 import com.cryndal.files.R
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -287,7 +289,14 @@ object FileUtils {
 
     @Throws(IOException::class)
     fun copyRec(src: File, dst: File) {
+        val srcCanon = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
+        val dstCanon = runCatching { dst.canonicalPath }.getOrDefault(dst.absolutePath)
+        if (srcCanon == dstCanon) return
         if (src.isDirectory) {
+            val srcPrefix = if (srcCanon.endsWith(File.separator)) srcCanon else "$srcCanon${File.separator}"
+            if (dstCanon.startsWith(srcPrefix)) {
+                throw IOException("Cannot copy folder into itself")
+            }
             if (!dst.exists() && !dst.mkdirs()) {
                 throw IOException("mkdir ${dst.name}")
             }
@@ -297,9 +306,9 @@ object FileUtils {
         } else {
             val parent = dst.parentFile
             if (parent != null && !parent.exists()) parent.mkdirs()
-            FileInputStream(src).use { input ->
-                FileOutputStream(dst).use { out ->
-                    val buf = ByteArray(8192)
+            BufferedInputStream(FileInputStream(src), 128 * 1024).use { input ->
+                BufferedOutputStream(FileOutputStream(dst), 128 * 1024).use { out ->
+                    val buf = ByteArray(128 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
@@ -318,9 +327,18 @@ object FileUtils {
     fun uniqueFile(file: File): File {
         if (!file.exists()) return file
         val name = file.name
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
+        val lower = name.lowercase(Locale.US)
+        val compoundExt = listOf(".tar.gz", ".tar.bz2", ".tar.xz").firstOrNull { lower.endsWith(it) }
+        val base: String
+        val ext: String
+        if (compoundExt != null && name.length > compoundExt.length) {
+            base = name.substring(0, name.length - compoundExt.length)
+            ext = name.substring(name.length - compoundExt.length)
+        } else {
+            val dot = name.lastIndexOf('.')
+            base = if (dot > 0) name.substring(0, dot) else name
+            ext = if (dot > 0) name.substring(dot) else ""
+        }
         val parent = file.parentFile
         for (i in 1 until 100_000) {
             val candidate = File(parent, "$base ($i)$ext")

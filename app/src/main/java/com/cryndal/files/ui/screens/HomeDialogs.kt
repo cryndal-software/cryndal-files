@@ -1170,14 +1170,41 @@ fun TaskProgressDialog(
                 val sub = buildString {
                     if (task.totalBytes > 0L) {
                         append("${FileUtils.formatSize(task.processedBytes)} / ${FileUtils.formatSize(task.totalBytes)}")
+                    } else if (task.processedBytes > 0L) {
+                        append(FileUtils.formatSize(task.processedBytes))
                     }
                     if (task.totalCount > 0) {
                         if (isNotEmpty()) append("  •  ")
                         append("${task.processedCount} / ${task.totalCount} files")
+                    } else if (task.processedCount > 0) {
+                        if (isNotEmpty()) append("  •  ")
+                        append("${task.processedCount} files")
                     }
                 }
-                if (sub.isNotEmpty()) {
-                    Text(text = sub, fontSize = 12.sp, color = c.textSecondary)
+                if (sub.isNotEmpty() || task.speedBytesPerSec > 0L) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = sub,
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (task.speedBytesPerSec > 0L) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${FileUtils.formatSize(task.speedBytesPerSec)}/s",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.teal
+                            )
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = c.divider.copy(alpha = 0.5f))

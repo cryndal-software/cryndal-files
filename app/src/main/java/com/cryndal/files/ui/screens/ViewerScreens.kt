@@ -9,6 +9,7 @@ package com.cryndal.files.ui.screens
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Environment
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -202,17 +203,6 @@ fun ZipViewerScreen(
         loadArchive(null)
     }
 
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner, path) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && entries.isNotEmpty()) {
-                loadArchive(archivePassword)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
-
     LaunchedEffect(Unit) {
         FileTaskManager.events.collect { ev ->
             if (ev.kind == FileTaskKind.EXTRACT) {
@@ -341,7 +331,11 @@ fun ZipViewerScreen(
     }
 
     fun extractSingleToStorage(entry: ZipEntryInfo) {
-        val parent = File(path).parentFile ?: FileUtils.defaultHomeDir()
+        val parent = if (path.startsWith(ctx.cacheDir.absolutePath)) {
+            FileUtils.publicDir(Environment.DIRECTORY_DOWNLOADS)
+        } else {
+            File(path).parentFile ?: FileUtils.defaultHomeDir()
+        }
         val target = FileUtils.uniqueFile(File(parent, entry.fileName))
         busyMessage = "Extracting ${entry.fileName}…"
         scope.launch {
@@ -646,7 +640,11 @@ fun ZipViewerScreen(
             onConfirm = { folderName ->
                 showExtractDialog = false
                 if (folderName.isEmpty()) return@TextPromptDialog
-                val parent = File(path).parentFile ?: FileUtils.defaultHomeDir()
+                val parent = if (path.startsWith(ctx.cacheDir.absolutePath)) {
+                    FileUtils.publicDir(Environment.DIRECTORY_DOWNLOADS)
+                } else {
+                    File(path).parentFile ?: FileUtils.defaultHomeDir()
+                }
                 val outDir = File(parent, folderName)
                 FileTaskManager.startExtract(
                     ctx = ctx,
